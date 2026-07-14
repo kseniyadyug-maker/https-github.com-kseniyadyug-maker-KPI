@@ -334,6 +334,20 @@ function recreateViews(db) {
       SELECT
         sm.*,
         CASE
+          WHEN sm.input_type IN ('pct', 'disc')
+            AND (sm.norm_text LIKE char(8805) || '%' OR sm.norm_text LIKE '>=%')
+            AND COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value) > 0 THEN
+            MIN(
+              (1.0 * MAX(sm.raw_value, 0)) / COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value),
+              1
+            ) * sm.weight * sm.group_max_percent
+          WHEN sm.object_name IN ('Расчетно-финансовая группа', 'РФГ — Расчётно-финансовая группа')
+            AND sm.metric_name IN (
+              'Своевременный сбор и ввод документов',
+              'Точность ввода финансовых документов',
+              'Исполнение сроков согласования договоров'
+            ) THEN
+            MIN(MAX(sm.raw_value, 0) / 90.0, 1) * sm.weight * sm.group_max_percent
           WHEN sm.metric_name = 'Исполнение Плана расходования ДС' THEN
             (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
           WHEN sm.target_value IS NOT NULL AND sm.target_value > 0 AND sm.norm_text LIKE '≤%' THEN
@@ -358,7 +372,16 @@ function recreateViews(db) {
             (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
           ELSE 0
         END AS calculated_percent
-      FROM scoped_metrics sm
+      FROM (
+        SELECT
+          scoped_metrics.*,
+          CASE
+            WHEN norm_text LIKE char(8805) || '%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 2)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+            WHEN norm_text LIKE '>=%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 3)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+            ELSE NULL
+          END AS norm_target_value
+        FROM scoped_metrics
+      ) sm
     ) AS x;
 
     CREATE VIEW v_employee_kpi_totals AS

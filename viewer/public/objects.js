@@ -17,6 +17,7 @@ const elements = {
   cancelCreate: document.getElementById('cancel-object-create'),
   createName: document.getElementById('object-create-name'),
   createManager: document.getElementById('object-create-manager'),
+  createSortOrder: document.getElementById('object-create-sort-order'),
   createStatus: document.getElementById('object-create-status'),
 };
 
@@ -254,12 +255,14 @@ function setRowMessage(objectId, message, kind = '') {
 function getRowValues(objectId) {
   const nameInput = elements.tableBody.querySelector(`[data-object-id="${objectId}"][data-field="objectName"]`);
   const managerInput = elements.tableBody.querySelector(`[data-object-id="${objectId}"][data-field="managerName"]`);
+  const sortOrderInput = elements.tableBody.querySelector(`[data-object-id="${objectId}"][data-field="dashboardSortOrder"]`);
   const managerSelection = parseManagerSelectValue(managerInput ? managerInput.value : '');
   return {
     objectName: nameInput ? nameInput.value : '',
     managerEmployeeId: managerSelection.managerEmployeeId,
     managerUserId: managerSelection.managerUserId,
     managerName: managerSelection.managerName,
+    dashboardSortOrder: sortOrderInput ? sortOrderInput.value : '',
   };
 }
 
@@ -270,7 +273,7 @@ function renderTable() {
   if (!rows.length) {
     elements.tableBody.innerHTML = `
       <tr>
-        <td colspan="4">
+        <td colspan="5">
           <div class="empty-state">Объекты не найдены.</div>
         </td>
       </tr>
@@ -298,6 +301,19 @@ function renderTable() {
             data-object-id="${object.objectId}"
             ${canManage && object.isActive ? '' : 'disabled'}
           >${buildManagerOptions(object.managerUserId, object.managerName || '')}</select>
+        </td>
+        <td>
+          <input
+            class="control staff-cell-input"
+            type="number"
+            min="0"
+            max="9999"
+            step="1"
+            data-field="dashboardSortOrder"
+            data-object-id="${object.objectId}"
+            value="${escapeHtml(object.dashboardSortOrder || '')}"
+            ${canManage && object.isActive ? '' : 'disabled'}
+          >
         </td>
         <td>
           <span class="status-pill ${rowStatusClass(object.isActive)}">${rowStatusLabel(object.isActive)}</span>
@@ -380,6 +396,7 @@ async function persistRow(objectId, options = {}) {
       managerEmployeeId: values.managerEmployeeId,
       managerUserId: values.managerUserId,
       managerName: values.managerName,
+      dashboardSortOrder: values.dashboardSortOrder,
     });
     await loadObjects();
     setRowMessage(objectId, successMessage, 'is-success');
@@ -404,6 +421,7 @@ async function toggleArchive(objectId) {
       managerEmployeeId: values.managerEmployeeId,
       managerUserId: values.managerUserId,
       managerName: values.managerName,
+      dashboardSortOrder: values.dashboardSortOrder,
       isActive: !row.isActive,
     });
 
@@ -492,6 +510,7 @@ function attachEvents() {
         managerEmployeeId: createdManager.managerEmployeeId,
         managerUserId: createdManager.managerUserId,
         managerName: createdManager.managerName,
+        dashboardSortOrder: elements.createSortOrder ? elements.createSortOrder.value : '',
       });
 
       await loadObjects();

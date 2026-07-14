@@ -74,6 +74,30 @@ const PROJECT_MANAGER_EXPORT_TYPE_CODES = Object.freeze({
   workFact: 'WORK_F',
 });
 const PROJECT_MANAGER_IMPORT_METRIC_ORDER = Object.freeze(['cashIn', 'cashOut', 'work']);
+const PURCHASER_POSITION_TITLE = '\u0417\u0430\u043a\u0443\u043f\u0449\u0438\u043a';
+const PROCUREMENT_PLAN_METRIC_NAME = '\u0418\u0441\u043f\u043e\u043b\u043d\u0435\u043d\u0438\u0435 \u041f\u043b\u0430\u043d\u0430 \u0437\u0430\u043a\u0443\u043f\u043e\u043a';
+const DEFAULT_PERCENT_METRIC_MAX_VALUE = 100;
+const RFG_OBJECT_NAMES = Object.freeze([
+  'Расчетно-финансовая группа',
+  'РФГ — Расчётно-финансовая группа',
+]);
+const RFG_FINANCIAL_METRIC_NAMES = Object.freeze([
+  'Своевременный сбор и ввод документов',
+  'Точность ввода финансовых документов',
+  'Исполнение сроков согласования договоров',
+]);
+const RFG_FINANCIAL_POSITION_TITLES = Object.freeze([
+  'Специалист',
+  'Специалист (РФГ)',
+  'Специалист по экономике и финансам',
+  'Специалист по экономике и финансам (РФГ)',
+]);
+const RFG_FINANCIAL_TARGET_PERCENT = 90;
+const RFG_FINANCIAL_NORM_TEXT = '≥ 90%';
+const OMTO_OBJECT_NAME = '\u041e\u041c\u0422\u041e';
+const OMTO_DELEGATE_LOGIN = 'egorova_ov';
+const OMTO_DELEGATE_EMPLOYEE_SHORT_NAME = '\u0415\u0433\u043e\u0440\u043e\u0432\u0430 \u041e.\u0412.';
+const OMTO_DELEGATE_EMPLOYEE_FULL_NAME = '\u0415\u0433\u043e\u0440\u043e\u0432\u0430 \u041e\u043a\u0441\u0430\u043d\u0430 \u0412\u043b\u0430\u0434\u0438\u043c\u0438\u0440\u043e\u0432\u043d\u0430';
 const PERIOD_MONTH_LABELS = [
   'Январь',
   'Февраль',
@@ -101,12 +125,65 @@ function tableHasColumn(tableName, columnName) {
   return db.prepare(`PRAGMA table_info(${tableName})`).all().some((column) => column.name === columnName);
 }
 
+function ensurePositionAssignmentVersionSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS position_kpi_assignment_versions (
+      id INTEGER PRIMARY KEY,
+      assignment_id INTEGER NOT NULL REFERENCES position_kpi_metric_assignments(id) ON DELETE CASCADE,
+      effective_period_id INTEGER REFERENCES kpi_periods(id) ON DELETE SET NULL,
+      weight REAL NOT NULL CHECK (weight >= 0 AND weight <= 1),
+      target_value REAL,
+      sort_order INTEGER NOT NULL,
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_position_assignment_versions_assignment
+      ON position_kpi_assignment_versions(assignment_id);
+
+    CREATE INDEX IF NOT EXISTS idx_position_assignment_versions_period
+      ON position_kpi_assignment_versions(effective_period_id);
+  `);
+
+  db.exec(`
+    INSERT INTO position_kpi_assignment_versions (
+      assignment_id,
+      effective_period_id,
+      weight,
+      target_value,
+      sort_order,
+      is_deleted
+    )
+    SELECT
+      a.id,
+      NULL,
+      a.weight,
+      a.target_value,
+      a.sort_order,
+      0
+    FROM position_kpi_metric_assignments a
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM position_kpi_assignment_versions v
+      WHERE v.assignment_id = a.id
+    )
+  `);
+}
+
+ensurePositionAssignmentVersionSchema();
+
 function buildPeriodCode(yearNum, monthNum) {
   return `${yearNum}-${String(monthNum).padStart(2, '0')}`;
 }
 
 function buildPeriodLabel(yearNum, monthNum) {
   return `${PERIOD_MONTH_LABELS[monthNum - 1]} ${yearNum}`;
+}
+
+function isPurchaserProcurementPlanMetric(positionTitle, metricName) {
+  return String(positionTitle || '').trim() === PURCHASER_POSITION_TITLE
+    && String(metricName || '').trim() === PROCUREMENT_PLAN_METRIC_NAME;
 }
 
 function ensureCalendarPeriods() {
@@ -160,6 +237,41 @@ function migrateCashflowPlanMetricToBlockB() {
     )
     WHERE id = ?
   `).run(metricRow.id);
+}
+
+function applyRfgFinancialMetricsPolicy() {
+  const escapeSqlValue = (value) => String(value).replace(/'/g, "''");
+  const objectNamesSql = RFG_OBJECT_NAMES.map((value) => `'${escapeSqlValue(value)}'`).join(', ');
+  const metricNamesSql = RFG_FINANCIAL_METRIC_NAMES.map((value) => `'${escapeSqlValue(value)}'`).join(', ');
+  const positionTitlesSql = RFG_FINANCIAL_POSITION_TITLES.map((value) => `'${escapeSqlValue(value)}'`).join(', ');
+
+  db.exec(`
+    UPDATE position_kpi_metric_assignments
+    SET
+      target_value = ${RFG_FINANCIAL_TARGET_PERCENT},
+      updated_at = CURRENT_TIMESTAMP
+    WHERE position_title IN (${positionTitlesSql})
+      AND metric_id IN (
+        SELECT id
+        FROM kpi_metrics
+        WHERE name IN (${metricNamesSql})
+      );
+
+    UPDATE employee_kpi_metric_values
+    SET
+      norm_text_snapshot = '${escapeSqlValue(RFG_FINANCIAL_NORM_TEXT)}',
+      target_value_snapshot = ${RFG_FINANCIAL_TARGET_PERCENT},
+      updated_at = CURRENT_TIMESTAMP
+    WHERE id IN (
+      SELECT mv.id
+      FROM employee_kpi_metric_values mv
+      JOIN employee_kpi_records r ON r.id = mv.record_id
+      JOIN objects o ON o.id = r.object_id
+      LEFT JOIN kpi_metrics m ON m.id = mv.metric_id
+      WHERE o.name IN (${objectNamesSql})
+        AND COALESCE(NULLIF(TRIM(mv.metric_name_snapshot), ''), m.name) IN (${metricNamesSql})
+    );
+  `);
 }
 
 const KPI_VIEW_SQL = `
@@ -236,6 +348,20 @@ FROM (
   SELECT
     sm.*,
     CASE
+      WHEN sm.input_type IN ('pct', 'disc')
+        AND (sm.norm_text LIKE '\u2265%' OR sm.norm_text LIKE '>=%')
+        AND COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value) > 0 THEN
+        MIN(
+          (1.0 * MAX(sm.raw_value, 0)) / COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value),
+          1
+        ) * sm.weight * sm.group_max_percent
+      WHEN sm.object_name IN ('Расчетно-финансовая группа', 'РФГ — Расчётно-финансовая группа')
+        AND sm.metric_name IN (
+          'Своевременный сбор и ввод документов',
+          'Точность ввода финансовых документов',
+          'Исполнение сроков согласования договоров'
+        ) THEN
+        MIN(MAX(sm.raw_value, 0) / ${RFG_FINANCIAL_TARGET_PERCENT}, 1) * sm.weight * sm.group_max_percent
       WHEN sm.metric_name = 'Исполнение Плана расходования ДС' THEN
         (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
       WHEN sm.target_value IS NOT NULL AND sm.target_value > 0 AND sm.norm_text LIKE '\u2264%' THEN
@@ -260,7 +386,16 @@ FROM (
         (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
       ELSE 0
     END AS calculated_percent
-  FROM scoped_metrics sm
+  FROM (
+    SELECT
+      scoped_metrics.*,
+      CASE
+        WHEN norm_text LIKE '\u2265%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 2)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+        WHEN norm_text LIKE '>=%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 3)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+        ELSE NULL
+      END AS norm_target_value
+    FROM scoped_metrics
+  ) sm
 ) AS x;
 
 CREATE VIEW v_employee_kpi_totals AS
@@ -446,7 +581,7 @@ function mapStoredMetricSnapshotRow(row) {
   };
 }
 
-function listMetricSnapshotTemplatesForPosition(positionTitle) {
+function listMetricSnapshotTemplatesForPosition(positionTitle, periodId = null) {
   const normalizedPositionTitle = normalizeText(positionTitle);
   const hasPositionProfile = Boolean(db.prepare(`
     SELECT 1
@@ -457,6 +592,28 @@ function listMetricSnapshotTemplatesForPosition(positionTitle) {
 
   const rows = hasPositionProfile
     ? db.prepare(`
+        WITH target_period AS (
+          SELECT year_num, month_num
+          FROM kpi_periods
+          WHERE id = ?
+        ),
+        scoped_versions AS (
+          SELECT
+            v.*,
+            ROW_NUMBER() OVER (
+              PARTITION BY v.assignment_id
+              ORDER BY
+                CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+                v.id DESC
+            ) AS version_rank
+          FROM position_kpi_assignment_versions v
+          LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+          LEFT JOIN target_period tp ON 1 = 1
+          WHERE ? IS NULL
+             OR v.effective_period_id IS NULL
+             OR ep.year_num < tp.year_num
+             OR (ep.year_num = tp.year_num AND ep.month_num <= tp.month_num)
+        )
         SELECT
           m.id AS metric_id,
           g.id AS group_id,
@@ -465,20 +622,21 @@ function listMetricSnapshotTemplatesForPosition(positionTitle) {
           g.max_percent AS group_max_percent,
           m.code AS metric_code,
           m.name AS metric_name,
-          pma.sort_order AS metric_sort_order,
-          pma.weight AS weight,
+          v.sort_order AS metric_sort_order,
+          v.weight AS weight,
           m.input_type,
           m.norm_text AS default_norm_text,
           m.min_value,
           m.max_value,
-          pma.target_value
+          v.target_value
         FROM position_kpi_metric_assignments pma
+        JOIN scoped_versions v ON v.assignment_id = pma.id AND v.version_rank = 1 AND v.is_deleted = 0
         JOIN kpi_metrics m ON m.id = pma.metric_id
         JOIN kpi_metric_groups g ON g.id = m.group_id
         WHERE pma.position_title = ?
           AND m.is_active = 1
-        ORDER BY g.sort_order, pma.sort_order, m.name COLLATE NOCASE
-      `).all(normalizedPositionTitle)
+        ORDER BY g.sort_order, v.sort_order, m.name COLLATE NOCASE
+      `).all(periodId, periodId, normalizedPositionTitle)
     : db.prepare(`
         SELECT
           m.id AS metric_id,
@@ -720,6 +878,13 @@ function applySchemaMigrations() {
     `);
   }
 
+  if (!tableHasColumn('objects', 'dashboard_sort_order')) {
+    db.exec(`
+      ALTER TABLE objects
+      ADD COLUMN dashboard_sort_order INTEGER NOT NULL DEFAULT 0;
+    `);
+  }
+
   if (!tableHasColumn('position_kpi_metric_assignments', 'target_value')) {
     db.exec(`
       ALTER TABLE position_kpi_metric_assignments
@@ -864,6 +1029,7 @@ function applySchemaMigrations() {
   ensureCalendarPeriods();
   migrateCashflowPlanMetricToBlockB();
   backfillKpiSnapshotData();
+  applyRfgFinancialMetricsPolicy();
   db.exec(KPI_VIEW_SQL);
 }
 
@@ -931,6 +1097,23 @@ function ensureAuthSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_app_action_logs_actor_user
       ON app_action_logs(actor_user_id);
+
+    CREATE TABLE IF NOT EXISTS employee_evaluator_assignments (
+      id INTEGER PRIMARY KEY,
+      employee_id INTEGER NOT NULL UNIQUE REFERENCES employees(id) ON DELETE CASCADE,
+      evaluator_user_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL,
+      updated_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_employee_evaluator_assignments_employee
+      ON employee_evaluator_assignments(employee_id);
+
+    CREATE INDEX IF NOT EXISTS idx_employee_evaluator_assignments_evaluator
+      ON employee_evaluator_assignments(evaluator_user_id);
   `);
 
   if (!tableHasColumn('auth_users', 'employee_short_name')) {
@@ -1139,6 +1322,46 @@ const getProjectAccessUserByIdStmt = db.prepare(`
   WHERE id = ?
 `);
 
+const getEmployeeEvaluatorAssignmentStmt = db.prepare(`
+  SELECT
+    ea.employee_id,
+    ea.evaluator_user_id,
+    u.display_name AS evaluator_display_name,
+    u.employee_short_name AS evaluator_employee_short_name,
+    u.role_code AS evaluator_role_code
+  FROM employee_evaluator_assignments ea
+  JOIN auth_users u ON u.id = ea.evaluator_user_id
+  WHERE ea.employee_id = ?
+    AND ea.is_active = 1
+    AND u.is_active = 1
+  LIMIT 1
+`);
+
+const upsertEmployeeEvaluatorAssignmentStmt = db.prepare(`
+  INSERT INTO employee_evaluator_assignments (
+    employee_id,
+    evaluator_user_id,
+    is_active,
+    created_by_user_id,
+    updated_by_user_id
+  )
+  VALUES (?, ?, 1, ?, ?)
+  ON CONFLICT(employee_id) DO UPDATE SET
+    evaluator_user_id = excluded.evaluator_user_id,
+    is_active = 1,
+    updated_at = CURRENT_TIMESTAMP,
+    updated_by_user_id = excluded.updated_by_user_id
+`);
+
+const clearEmployeeEvaluatorAssignmentStmt = db.prepare(`
+  UPDATE employee_evaluator_assignments
+  SET
+    is_active = 0,
+    updated_at = CURRENT_TIMESTAMP,
+    updated_by_user_id = ?
+  WHERE employee_id = ?
+`);
+
 const insertAuthUserStmt = db.prepare(`
   INSERT INTO auth_users (
     login,
@@ -1239,6 +1462,7 @@ const getObjectsStmt = db.prepare(`
     t.object_name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     COUNT(*) AS employees_count,
     SUM(CASE WHEN is_approved = 1 THEN 1 ELSE 0 END) AS approved_count,
     ROUND(AVG(final_total_percent), 3) AS avg_total_percent
@@ -1252,9 +1476,13 @@ const getObjectsStmt = db.prepare(`
     t.object_name,
     o.manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     manager_user.display_name,
     manager_user.employee_short_name
-  ORDER BY t.object_name COLLATE NOCASE
+  ORDER BY
+    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    o.dashboard_sort_order,
+    t.object_name COLLATE NOCASE
 `);
 
 const getEmployeesStmt = db.prepare(`
@@ -1267,6 +1495,7 @@ const getEmployeesStmt = db.prepare(`
     t.object_name,
     COALESCE(NULLIF(TRIM(t.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     r.created_by_user_id,
     r.created_at,
     r.updated_by_user_id,
@@ -1360,7 +1589,11 @@ const getEmployeeMetricValueStmt = db.prepare(`
     mv.metric_id,
     mv.raw_value,
     mv.agreed_percent,
+    COALESCE(NULLIF(TRIM(mv.metric_name_snapshot), ''), m.name) AS metric_name,
+    COALESCE(NULLIF(TRIM(r.position_title_snapshot), ''), e.position_title) AS position_title,
+    o.name AS object_name,
     COALESCE(NULLIF(TRIM(mv.input_type_snapshot), ''), m.input_type) AS input_type,
+    COALESCE(NULLIF(TRIM(mv.norm_text_snapshot), ''), m.norm_text) AS norm_text,
     COALESCE(mv.min_value_snapshot, m.min_value) AS min_value,
     COALESCE(mv.max_value_snapshot, m.max_value) AS max_value,
     COALESCE(mv.group_max_percent_snapshot, g.max_percent) AS group_max_percent,
@@ -1369,6 +1602,9 @@ const getEmployeeMetricValueStmt = db.prepare(`
       ELSE 0
     END AS is_active
   FROM employee_kpi_metric_values mv
+  JOIN employee_kpi_records r ON r.id = mv.record_id
+  JOIN objects o ON o.id = r.object_id
+  LEFT JOIN employees e ON e.id = r.employee_id
   LEFT JOIN kpi_metrics m ON m.id = mv.metric_id
   LEFT JOIN kpi_metric_groups g ON g.id = m.group_id
   WHERE mv.record_id = ? AND mv.metric_id = ?
@@ -1380,7 +1616,9 @@ const getKpiRecordAccessByIdStmt = db.prepare(`
     r.period_id,
     p.code AS period_code,
     r.employee_id,
+    e.full_name,
     r.object_id,
+    o.name AS object_name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
     r.created_by_user_id,
@@ -1389,6 +1627,7 @@ const getKpiRecordAccessByIdStmt = db.prepare(`
     r.is_approved
   FROM employee_kpi_records r
   JOIN kpi_periods p ON p.id = r.period_id
+  JOIN employees e ON e.id = r.employee_id
   JOIN objects o ON o.id = r.object_id
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
   WHERE r.id = ?
@@ -1577,7 +1816,10 @@ const updateEmployeeMetricValueStmt = db.prepare(`
 const getEmployeeRecordApprovalBaseStmt = db.prepare(`
   SELECT
     r.id AS record_id,
+    r.employee_id,
+    e.full_name,
     r.object_id,
+    o.name AS object_name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
     r.created_by_user_id,
@@ -1586,13 +1828,17 @@ const getEmployeeRecordApprovalBaseStmt = db.prepare(`
     r.is_approved,
     ROUND(COALESCE(SUM(vmc.effective_percent), 0), 4) AS effective_total_percent
   FROM employee_kpi_records r
+  JOIN employees e ON e.id = r.employee_id
   JOIN objects o ON o.id = r.object_id
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
   LEFT JOIN v_kpi_metric_calculations vmc ON vmc.record_id = r.id
   WHERE r.id = ?
   GROUP BY
     r.id,
+    r.employee_id,
+    e.full_name,
     r.object_id,
+    o.name,
     o.manager_name,
     o.manager_user_id,
     manager_user.display_name,
@@ -1633,6 +1879,7 @@ const getObjectByNameStmt = db.prepare(`
     o.name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     o.is_active
   FROM objects o
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
@@ -1640,8 +1887,8 @@ const getObjectByNameStmt = db.prepare(`
 `);
 
 const insertObjectStmt = db.prepare(`
-  INSERT INTO objects (name, manager_name, manager_user_id)
-  VALUES (?, ?, ?)
+  INSERT INTO objects (name, manager_name, manager_user_id, dashboard_sort_order)
+  VALUES (?, ?, ?, ?)
 `);
 
 const getReferenceObjectsStmt = db.prepare(`
@@ -1649,11 +1896,15 @@ const getReferenceObjectsStmt = db.prepare(`
     o.id,
     o.name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
-    o.manager_user_id
+    o.manager_user_id,
+    o.dashboard_sort_order
   FROM objects o
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
   WHERE o.is_active = 1
-  ORDER BY o.name COLLATE NOCASE
+  ORDER BY
+    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    o.dashboard_sort_order,
+    o.name COLLATE NOCASE
 `);
 
 const getObjectsDirectoryStmt = db.prepare(`
@@ -1662,6 +1913,7 @@ const getObjectsDirectoryStmt = db.prepare(`
     o.name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     (
       SELECT COUNT(*)
       FROM employees e
@@ -1673,7 +1925,11 @@ const getObjectsDirectoryStmt = db.prepare(`
   FROM objects o
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
   WHERE (? = 1 OR o.is_active = 1)
-  ORDER BY o.is_active DESC, o.name COLLATE NOCASE
+  ORDER BY
+    o.is_active DESC,
+    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    o.dashboard_sort_order,
+    o.name COLLATE NOCASE
 `);
 
 const getObjectCoreStmt = db.prepare(`
@@ -1682,6 +1938,7 @@ const getObjectCoreStmt = db.prepare(`
     o.name,
     COALESCE(NULLIF(TRIM(o.manager_name), ''), NULLIF(TRIM(manager_user.display_name), ''), manager_user.employee_short_name, '') AS manager_name,
     o.manager_user_id,
+    o.dashboard_sort_order,
     o.is_active
   FROM objects o
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
@@ -1694,6 +1951,7 @@ const updateObjectStmt = db.prepare(`
     name = ?,
     manager_name = ?,
     manager_user_id = ?,
+    dashboard_sort_order = ?,
     is_active = ?
   WHERE id = ?
 `);
@@ -2168,13 +2426,27 @@ const getPositionCatalogMetricsStmt = db.prepare(`
 `);
 
 const getPositionAssignmentsStmt = db.prepare(`
+  WITH scoped_versions AS (
+    SELECT
+      v.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY v.assignment_id
+        ORDER BY
+          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+          v.id DESC
+      ) AS version_rank
+    FROM position_kpi_assignment_versions v
+    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+  )
   SELECT
     a.id AS assignment_id,
     a.position_title,
     a.metric_id,
-    a.weight,
-    a.target_value,
-    a.sort_order,
+    v.weight,
+    v.target_value,
+    v.sort_order,
+    p.code AS effective_period_code,
+    p.label AS effective_period_label,
     g.id AS group_id,
     g.code AS group_code,
     g.name AS group_name,
@@ -2183,32 +2455,71 @@ const getPositionAssignmentsStmt = db.prepare(`
     m.input_type,
     m.norm_text
   FROM position_kpi_metric_assignments a
+  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
+  LEFT JOIN kpi_periods p ON p.id = v.effective_period_id
   JOIN kpi_metrics m ON m.id = a.metric_id
   JOIN kpi_metric_groups g ON g.id = m.group_id
   WHERE a.position_title = ?
-  ORDER BY g.sort_order, a.sort_order, m.name COLLATE NOCASE
+  ORDER BY g.sort_order, v.sort_order, m.name COLLATE NOCASE
 `);
 
 const getPositionAssignmentByIdStmt = db.prepare(`
+  WITH scoped_versions AS (
+    SELECT
+      v.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY v.assignment_id
+        ORDER BY
+          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+          v.id DESC
+      ) AS version_rank
+    FROM position_kpi_assignment_versions v
+    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+  )
   SELECT
     a.id,
     a.position_title,
     a.metric_id,
-    a.weight,
-    a.target_value,
-    a.sort_order,
+    v.weight,
+    v.target_value,
+    v.sort_order,
+    v.effective_period_id,
+    p.code AS effective_period_code,
+    p.label AS effective_period_label,
     g.id AS group_id,
     g.code AS group_code,
     m.name AS metric_name,
     m.input_type,
     m.norm_text
   FROM position_kpi_metric_assignments a
+  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
+  LEFT JOIN kpi_periods p ON p.id = v.effective_period_id
   JOIN kpi_metrics m ON m.id = a.metric_id
   JOIN kpi_metric_groups g ON g.id = m.group_id
   WHERE a.id = ?
 `);
 
 const getPositionAssignmentByPositionMetricStmt = db.prepare(`
+  WITH scoped_versions AS (
+    SELECT
+      v.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY v.assignment_id
+        ORDER BY
+          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+          v.id DESC
+      ) AS version_rank
+    FROM position_kpi_assignment_versions v
+    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+  )
+  SELECT a.id
+  FROM position_kpi_metric_assignments a
+  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
+  WHERE a.position_title = ?
+    AND a.metric_id = ?
+`);
+
+const getAnyPositionAssignmentByPositionMetricStmt = db.prepare(`
   SELECT id
   FROM position_kpi_metric_assignments
   WHERE position_title = ?
@@ -2216,8 +2527,21 @@ const getPositionAssignmentByPositionMetricStmt = db.prepare(`
 `);
 
 const getMaxPositionAssignmentSortOrderStmt = db.prepare(`
-  SELECT COALESCE(MAX(a.sort_order), 0) AS max_sort_order
+  WITH scoped_versions AS (
+    SELECT
+      v.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY v.assignment_id
+        ORDER BY
+          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+          v.id DESC
+      ) AS version_rank
+    FROM position_kpi_assignment_versions v
+    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+  )
+  SELECT COALESCE(MAX(v.sort_order), 0) AS max_sort_order
   FROM position_kpi_metric_assignments a
+  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
   JOIN kpi_metrics m ON m.id = a.metric_id
   JOIN kpi_metric_groups g ON g.id = m.group_id
   WHERE a.position_title = ?
@@ -2233,6 +2557,19 @@ const insertPositionAssignmentStmt = db.prepare(`
     sort_order
   )
   VALUES (?, ?, ?, ?, ?)
+`);
+
+const insertPositionAssignmentVersionStmt = db.prepare(`
+  INSERT INTO position_kpi_assignment_versions (
+    assignment_id,
+    effective_period_id,
+    weight,
+    target_value,
+    sort_order,
+    is_deleted,
+    created_by_user_id
+  )
+  VALUES (?, ?, ?, ?, ?, ?, ?)
 `);
 
 const updatePositionAssignmentStmt = db.prepare(`
@@ -2258,9 +2595,23 @@ const getStaffDirectoryStmt = db.prepare(`
     e.is_active,
     e.created_at,
     o.id AS object_id,
-    COALESCE(o.name, '') AS object_name
+    COALESCE(o.name, '') AS object_name,
+    o.manager_user_id AS object_manager_user_id,
+    COALESCE(
+      NULLIF(TRIM(o.manager_name), ''),
+      NULLIF(TRIM(manager_user.display_name), ''),
+      manager_user.employee_short_name,
+      ''
+    ) AS object_manager_name,
+    evaluator.id AS evaluator_user_id,
+    evaluator.display_name AS evaluator_display_name,
+    evaluator.employee_short_name AS evaluator_employee_short_name,
+    evaluator.role_code AS evaluator_role_code
   FROM employees e
   LEFT JOIN objects o ON o.id = e.current_object_id
+  LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
+  LEFT JOIN employee_evaluator_assignments ea ON ea.employee_id = e.id AND ea.is_active = 1
+  LEFT JOIN auth_users evaluator ON evaluator.id = ea.evaluator_user_id AND evaluator.is_active = 1
   WHERE (? = 1 OR e.is_active = 1)
   ORDER BY e.is_active DESC, e.full_name COLLATE NOCASE
 `);
@@ -2318,6 +2669,25 @@ function sendHtml(res, statusCode, html) {
 
 function normalizeText(value) {
   return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function isRfgFinancialObjectName(objectName) {
+  return RFG_OBJECT_NAMES.includes(normalizeText(objectName));
+}
+
+function isRfgFinancialMetricName(metricName) {
+  return RFG_FINANCIAL_METRIC_NAMES.includes(normalizeText(metricName));
+}
+
+function isRfgFinancialMetricRule(metricName, objectName) {
+  return isRfgFinancialObjectName(objectName) && isRfgFinancialMetricName(metricName);
+}
+
+function isAtLeastPercentMetricRule(currentMetric) {
+  const normText = normalizeText(currentMetric?.norm_text);
+  return currentMetric?.input_type !== 'score'
+    && !normText.toLowerCase().includes('дн')
+    && (normText.startsWith('≥') || normText.startsWith('>='));
 }
 
 function normalizeCredential(value) {
@@ -2509,6 +2879,13 @@ function isProjectScopedUser(user) {
   return roleCode === ROLE_CODES.BOSS || roleCode === ROLE_CODES.MANAGER;
 }
 
+function isOmtoDelegateUser(user) {
+  const login = normalizeCredential(user?.login);
+  const shortNameKey = buildShortNameAccessKey(user?.employeeShortName || user?.employee_short_name);
+  return login === OMTO_DELEGATE_LOGIN
+    || shortNameKey === buildShortNameAccessKey(OMTO_DELEGATE_EMPLOYEE_SHORT_NAME);
+}
+
 function buildUserPermissions(user) {
   const roleCode = normalizeRoleCode(user?.roleCode || user?.role_code);
   const isAdmin = roleCode === ROLE_CODES.ADMIN;
@@ -2599,6 +2976,30 @@ function canAccessObjectForScopedUser(user, managerName, managerUserId = null) {
   );
 }
 
+function isOmtoDelegateRecord(user, recordScope) {
+  if (!isOmtoDelegateUser(user)) {
+    return false;
+  }
+
+  const objectName = normalizeText(recordScope?.object_name || recordScope?.objectName);
+  if (objectName !== OMTO_OBJECT_NAME) {
+    return false;
+  }
+
+  const employeeName = normalizeText(recordScope?.full_name || recordScope?.fullName);
+  return employeeName !== OMTO_DELEGATE_EMPLOYEE_FULL_NAME;
+}
+
+function isOmtoDelegateSelfRecord(user, recordScope) {
+  if (!isOmtoDelegateUser(user)) {
+    return false;
+  }
+
+  const objectName = normalizeText(recordScope?.object_name || recordScope?.objectName);
+  const employeeName = normalizeText(recordScope?.full_name || recordScope?.fullName);
+  return objectName === OMTO_OBJECT_NAME && employeeName === OMTO_DELEGATE_EMPLOYEE_FULL_NAME;
+}
+
 function canAccessKpiRecord(user, recordScope) {
   if (!recordScope) {
     return false;
@@ -2608,22 +3009,39 @@ function canAccessKpiRecord(user, recordScope) {
     return true;
   }
 
+  if (isOmtoDelegateSelfRecord(user, recordScope)) {
+    return false;
+  }
+
+  if (isOmtoDelegateRecord(user, recordScope)) {
+    return true;
+  }
+
   return (
     canAccessObjectForScopedUser(
       user,
       recordScope.manager_name || recordScope.managerName,
       recordScope.manager_user_id || recordScope.managerUserId
     ) ||
+    isAssignedEmployeeEvaluator(user, recordScope.employee_id || recordScope.employeeId) ||
     Number(recordScope.created_by_user_id || recordScope.createdByUserId || 0) === Number(user.id)
   );
+}
+
+function canEditKpiRecord(user, recordScope) {
+  return canAccessKpiRecord(user, recordScope);
+}
+
+function canApproveKpiRecord(user, recordScope) {
+  return canAccessKpiRecord(user, recordScope) && !isOmtoDelegateUser(user);
 }
 
 function buildRecordPermissions(user, recordScope) {
   const canAccess = canAccessKpiRecord(user, recordScope);
   return {
     canView: canAccess,
-    canEdit: canAccess,
-    canApprove: canAccess,
+    canEdit: canEditKpiRecord(user, recordScope),
+    canApprove: canApproveKpiRecord(user, recordScope),
     canPrint: Boolean(buildUserPermissions(user).canPrint),
     canViewAudit: canAccess,
   };
@@ -2992,6 +3410,7 @@ function formatDashboardEmployee(row) {
     objectName: row.object_name,
     managerName: row.manager_name,
     managerUserId: row.manager_user_id,
+    dashboardSortOrder: Number(row.dashboard_sort_order || 0),
     createdByUserId: row.created_by_user_id,
     createdAt: row.created_at,
     updatedByUserId: row.updated_by_user_id,
@@ -3081,6 +3500,7 @@ function buildDashboardObjectsFromEmployees(employees, fallbackObjects = []) {
       objectName: objectItem.objectName,
       managerName: objectItem.managerName,
       managerUserId: objectItem.managerUserId,
+      dashboardSortOrder: Number(objectItem.dashboardSortOrder || 0),
       employeesCount: 0,
       approvedCount: 0,
       avgTotalPercent: 0,
@@ -3095,6 +3515,7 @@ function buildDashboardObjectsFromEmployees(employees, fallbackObjects = []) {
       objectName: employee.objectName,
       managerName: employee.managerName,
       managerUserId: employee.managerUserId,
+      dashboardSortOrder: Number(employee.dashboardSortOrder || 0),
       employeesCount: 0,
       approvedCount: 0,
       avgTotalPercent: 0,
@@ -3113,13 +3534,14 @@ function buildDashboardObjectsFromEmployees(employees, fallbackObjects = []) {
       objectName: objectItem.objectName,
       managerName: objectItem.managerName,
       managerUserId: objectItem.managerUserId,
+      dashboardSortOrder: Number(objectItem.dashboardSortOrder || 0),
       employeesCount: objectItem.employeesCount,
       approvedCount: objectItem.approvedCount,
       avgTotalPercent: objectItem.employeesCount
         ? Number((objectItem._totalPercentSum / objectItem.employeesCount).toFixed(3))
         : 0,
     }))
-    .sort((left, right) => String(left.objectName).localeCompare(String(right.objectName), 'ru'));
+    .sort(compareDashboardObjects);
 }
 
 function formatEmployeeDetail(header, metrics, actorUser, projectManagerImportSummary = null) {
@@ -3144,6 +3566,8 @@ function formatEmployeeDetail(header, metrics, actorUser, projectManagerImportSu
       metricId: metric.metric_id,
       code: metric.metric_code,
       name: metric.metric_name,
+      positionTitle: header.position_title,
+      objectName: header.object_name,
       weight: metric.weight,
       inputType: metric.input_type,
       normText: metric.norm_text,
@@ -3217,7 +3641,7 @@ function insertMetricSnapshotValue(recordId, snapshot, overrides = {}) {
 }
 
 function createMetricSnapshotValuesForRecord(recordId, positionTitle, options = {}) {
-  const templates = listMetricSnapshotTemplatesForPosition(positionTitle);
+  const templates = listMetricSnapshotTemplatesForPosition(positionTitle, options.periodId ?? null);
   const preservedMetricValues = options.preservedMetricValues || new Map();
   const defaultNote = options.defaultNote ?? 'Default values for new employee';
 
@@ -3243,7 +3667,7 @@ function createEmployeeRecordWithSnapshots(periodId, employeeId, objectId, posit
     requestStatus
   );
   const recordId = Number(recordInsert.lastInsertRowid);
-  createMetricSnapshotValuesForRecord(recordId, positionTitle);
+  createMetricSnapshotValuesForRecord(recordId, positionTitle, { periodId });
   return recordId;
 }
 
@@ -3256,6 +3680,7 @@ function rebuildRecordMetricSnapshots(recordId, positionTitle, options = {}) {
 
   deleteMetricValuesByRecordStmt.run(recordId);
   createMetricSnapshotValuesForRecord(recordId, positionTitle, {
+    periodId: options.periodId ?? null,
     preservedMetricValues,
     defaultNote: options.defaultNote ?? 'Default values after employee position update',
   });
@@ -3286,6 +3711,7 @@ function syncRecordScopeToEmployee(recordRow, employeeRow, objectId, actorUser, 
   updateEmployeeRecordScopeStmt.run(desiredObjectId, desiredPositionTitle, actorUser.id, recordRow.id);
   if (shouldRebuildMetrics) {
     rebuildRecordMetricSnapshots(recordRow.id, desiredPositionTitle, {
+      periodId: options.periodId ?? recordRow.period_id ?? null,
       defaultNote: options.defaultNote,
     });
   }
@@ -3350,16 +3776,40 @@ function validateObjectName(payload, fallbackName = '') {
   return objectName;
 }
 
-function validateObjectManagerNames(payload, fallbackManagerNames = []) {
-  if (payload && Object.prototype.hasOwnProperty.call(payload, 'managerNames')) {
-    return normalizeManagerNameList(payload.managerNames);
+function validateObjectDashboardSortOrder(payload, fallbackSortOrder = 0) {
+  const rawValue = payload && Object.prototype.hasOwnProperty.call(payload, 'dashboardSortOrder')
+    ? payload.dashboardSortOrder
+    : fallbackSortOrder;
+  if (rawValue === null || rawValue === undefined || rawValue === '') {
+    return 0;
   }
 
-  if (payload && Object.prototype.hasOwnProperty.call(payload, 'managerName')) {
-    return normalizeManagerNameList(payload.managerName);
+  const sortOrder = Number(rawValue);
+  if (!Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 9999) {
+    throw new Error('Порядок объекта должен быть целым числом от 0 до 9999.');
   }
 
-  return normalizeManagerNameList(fallbackManagerNames);
+  return sortOrder;
+}
+
+function compareDashboardObjects(left, right) {
+  const leftOrder = Number(left?.dashboardSortOrder || left?.dashboard_sort_order || 0);
+  const rightOrder = Number(right?.dashboardSortOrder || right?.dashboard_sort_order || 0);
+  const leftHasOrder = leftOrder > 0;
+  const rightHasOrder = rightOrder > 0;
+
+  if (leftHasOrder !== rightHasOrder) {
+    return leftHasOrder ? -1 : 1;
+  }
+
+  if (leftHasOrder && leftOrder !== rightOrder) {
+    return leftOrder - rightOrder;
+  }
+
+  return String(left?.objectName || left?.object_name || '').localeCompare(
+    String(right?.objectName || right?.object_name || ''),
+    'ru'
+  );
 }
 
 function parseOptionalReferenceId(value, errorMessage) {
@@ -3372,115 +3822,6 @@ function parseOptionalReferenceId(value, errorMessage) {
     throw new Error(errorMessage);
   }
   return numericValue;
-}
-
-function parseOptionalReferenceIdList(values, errorMessage) {
-  const sourceValues = Array.isArray(values) ? values : [values];
-  const parsedValues = [];
-
-  for (const value of sourceValues) {
-    const parsedValue = parseOptionalReferenceId(value, errorMessage);
-    if (parsedValue !== null) {
-      parsedValues.push(parsedValue);
-    }
-  }
-
-  return normalizeManagerUserIdList(parsedValues);
-}
-
-function resolveObjectManagerAssignment(payload, currentObject = null) {
-  const hasManagerUserIds = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'managerUserIds'));
-  const hasManagerUserId = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'managerUserId'));
-  const hasManagerNames = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'managerNames'));
-  const hasManagerName = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'managerName'));
-  const currentSnapshot = currentObject ? getObjectManagerSnapshot(currentObject) : {
-    managerUserIds: [],
-    managerNames: [],
-    primaryManagerUserId: null,
-    displayManagerName: '',
-  };
-
-  if (!hasManagerUserIds && !hasManagerUserId && !hasManagerNames && !hasManagerName) {
-    return {
-      managerUserIds: [...currentSnapshot.managerUserIds],
-      managerNames: [...currentSnapshot.managerNames],
-      managerUserId: currentSnapshot.primaryManagerUserId,
-      managerName: currentSnapshot.displayManagerName,
-    };
-  }
-
-  const requestedManagerUserIds = hasManagerUserIds
-    ? parseOptionalReferenceIdList(
-      payload.managerUserIds,
-      'Выберите корректного руководителя из списка пользователей.'
-    )
-    : (hasManagerUserId
-      ? parseOptionalReferenceIdList(
-        payload.managerUserId,
-        'Выберите корректного руководителя из списка пользователей.'
-      )
-      : []);
-  const requestedManagerNames = validateObjectManagerNames(
-    payload,
-    []
-  );
-  const projectUsers = getProjectAccessUsersStmt.all();
-  const managerUserIds = [];
-  const managerNames = [];
-  const seenUserIds = new Set();
-  const seenManagerKeys = new Set();
-
-  const addManager = (userId, managerName) => {
-    const normalizedUserId = Number(userId || 0);
-    const normalizedManagerName = normalizeEmployeeShortName(managerName);
-    if (normalizedUserId > 0 && !seenUserIds.has(normalizedUserId)) {
-      seenUserIds.add(normalizedUserId);
-      managerUserIds.push(normalizedUserId);
-    }
-    if (!normalizedManagerName) {
-      return;
-    }
-
-    const identityKey = buildManagerIdentityKey(normalizedManagerName);
-    if (seenManagerKeys.has(identityKey)) {
-      return;
-    }
-
-    seenManagerKeys.add(identityKey);
-    managerNames.push(normalizedManagerName);
-  };
-
-  for (const requestedManagerUserId of requestedManagerUserIds) {
-    const managerUser = getProjectAccessUserByIdStmt.get(requestedManagerUserId);
-    if (!managerUser || !managerUser.is_active || !isProjectScopedUser(managerUser)) {
-      throw new Error('Выберите активного пользователя с ролью Boss или Руководитель.');
-    }
-
-    addManager(
-      managerUser.id,
-      managerUser.employee_short_name || managerUser.display_name
-    );
-  }
-
-  for (const requestedManagerName of requestedManagerNames) {
-    const matchedUser = findProjectAccessUserByName(requestedManagerName, projectUsers);
-    if (matchedUser) {
-      addManager(
-        matchedUser.id,
-        matchedUser.employee_short_name || matchedUser.display_name
-      );
-      continue;
-    }
-
-    addManager(null, requestedManagerName);
-  }
-
-  return {
-    managerUserIds,
-    managerNames,
-    managerUserId: managerUserIds[0] || null,
-    managerName: joinManagerNames(managerNames),
-  };
 }
 
 function assertUniqueObjectName(objectName, excludedObjectId = null) {
@@ -3636,6 +3977,17 @@ function assertCanAccessEmployeeAssignment(actorUser, employeeRow, targetObjectR
   assertAccessAllowed(currentObjectAccessible);
 }
 
+function isAssignedEmployeeEvaluator(user, employeeId) {
+  const scopedUserId = Number(user?.id || 0);
+  const scopedEmployeeId = Number(employeeId || 0);
+  if (!scopedUserId || !scopedEmployeeId) {
+    return false;
+  }
+
+  const assignment = getEmployeeEvaluatorAssignmentStmt.get(scopedEmployeeId);
+  return Number(assignment?.evaluator_user_id || 0) === scopedUserId;
+}
+
 function assertCanManageKpiRecord(actorUser, recordId) {
   const recordScope = getKpiRecordAccessByIdStmt.get(recordId);
   if (!recordScope) {
@@ -3644,6 +3996,35 @@ function assertCanManageKpiRecord(actorUser, recordId) {
 
   assertAccessAllowed(canAccessKpiRecord(actorUser, recordScope));
   return recordScope;
+}
+
+function resolveEmployeeEvaluatorUserId(payload, currentEmployee, fallbackEvaluatorUserId = null) {
+  if (!payload || !Object.prototype.hasOwnProperty.call(payload, 'evaluatorUserId')) {
+    return fallbackEvaluatorUserId === null || fallbackEvaluatorUserId === undefined || fallbackEvaluatorUserId === ''
+      ? null
+      : Number(fallbackEvaluatorUserId);
+  }
+
+  const evaluatorUserId = parseOptionalReferenceId(
+    payload.evaluatorUserId,
+    'Выберите корректного оценщика из списка пользователей.'
+  );
+  if (evaluatorUserId === null) {
+    return null;
+  }
+
+  const evaluatorUser = getProjectAccessUserByIdStmt.get(evaluatorUserId);
+  if (!evaluatorUser || !evaluatorUser.is_active || (!isProjectScopedUser(evaluatorUser) && !isAdminUser(evaluatorUser))) {
+    throw new Error('Оценщиком можно назначить активного пользователя с ролью Руководитель, Boss или Администратор.');
+  }
+
+  const employeeKey = buildShortNameAccessKey(currentEmployee?.full_name);
+  const evaluatorKeys = getProjectAccessUserKeys(evaluatorUser);
+  if (employeeKey && evaluatorKeys.includes(employeeKey)) {
+    throw new Error('Сотрудник не может быть назначен своим собственным оценщиком.');
+  }
+
+  return evaluatorUserId;
 }
 
 function createEmployee(payload, actorUser) {
@@ -4101,7 +4482,6 @@ function updateEmployee(employeeId, payload, actorUser) {
     if (typeof payload.isActive === 'boolean') {
       updateEmployeeActiveStmt.run(payload.isActive ? 1 : 0, employeeId);
     }
-
     writeActionLog(actorUser, 'update', 'employee', employeeId, 'Данные сотрудника обновлены.', {
       employeeId,
       objectId: objectRow.id,
@@ -4223,8 +4603,12 @@ function parseMetricRawValue(value, currentMetric) {
   }
 
   const minValue = Number(currentMetric.min_value ?? 0);
-  const maxValue = Number(currentMetric.max_value ?? 0);
-  if (numericValue < minValue || numericValue > maxValue) {
+  const hasUpperBound = !isAtLeastPercentMetricRule(currentMetric)
+    && !isRfgFinancialMetricRule(currentMetric.metric_name, currentMetric.object_name);
+  const maxValue = isPurchaserProcurementPlanMetric(currentMetric.position_title, currentMetric.metric_name)
+    ? Math.max(Number(currentMetric.max_value ?? 0), DEFAULT_PERCENT_METRIC_MAX_VALUE)
+    : Number(currentMetric.max_value ?? 0);
+  if (numericValue < minValue || (hasUpperBound && numericValue > maxValue)) {
     if (currentMetric.input_type === 'score') {
       throw new Error('Оценка должна быть в диапазоне от 0 до 5.');
     }
@@ -4295,7 +4679,7 @@ function approveEmployeeRecord(recordId, actorUser) {
     throw new Error('Строка KPI не найдена.');
   }
 
-  assertAccessAllowed(canAccessKpiRecord(actorUser, currentRecord));
+  assertAccessAllowed(canApproveKpiRecord(actorUser, currentRecord));
 
   return withTransaction(() => {
     approveEmployeeRecordStmt.run(currentRecord.effective_total_percent, actorUser.id, recordId);
@@ -4317,7 +4701,7 @@ function unapproveEmployeeRecord(recordId, actorUser) {
     throw new Error('Строка KPI не найдена.');
   }
 
-  assertAccessAllowed(canAccessKpiRecord(actorUser, currentRecord));
+  assertAccessAllowed(canApproveKpiRecord(actorUser, currentRecord));
 
   return withTransaction(() => {
     resetEmployeeRecordApprovalStmt.run(actorUser.id, recordId);
@@ -4353,70 +4737,6 @@ function deleteEmployee(employeeId, actorUser) {
   });
 }
 
-function createObjectEntry(payload, actorUser) {
-  assertAdminAccess(actorUser);
-  const objectName = validateObjectName(payload);
-  const managerAssignment = resolveObjectManagerAssignment(payload);
-
-  return withTransaction(() => {
-    assertUniqueObjectName(objectName, null);
-    const result = insertObjectStmt.run(
-      objectName,
-      managerAssignment.managerName || null,
-      managerAssignment.managerUserId
-    );
-    const objectId = Number(result.lastInsertRowid);
-    replaceObjectManagerAssignments(objectId, managerAssignment.managerUserIds);
-    writeActionLog(actorUser, 'create', 'object', objectId, 'Объект добавлен в справочник.', {
-      objectId,
-      objectName,
-      managerName: managerAssignment.managerName || null,
-      managerUserId: managerAssignment.managerUserId,
-      managerNames: managerAssignment.managerNames,
-      managerUserIds: managerAssignment.managerUserIds,
-    });
-    return {
-      objectId,
-    };
-  });
-}
-
-function updateObjectEntry(objectId, payload, actorUser) {
-  assertAdminAccess(actorUser);
-  const current = getObjectCoreStmt.get(objectId);
-  if (!current) {
-    throw new Error('Объект не найден.');
-  }
-
-  const objectName = validateObjectName(payload, current.name);
-  const managerAssignment = resolveObjectManagerAssignment(payload, current);
-  const isActive = typeof payload.isActive === 'boolean' ? payload.isActive : Boolean(current.is_active);
-
-  return withTransaction(() => {
-    assertUniqueObjectName(objectName, objectId);
-    updateObjectStmt.run(
-      objectName,
-      managerAssignment.managerName || null,
-      managerAssignment.managerUserId,
-      isActive ? 1 : 0,
-      objectId
-    );
-    replaceObjectManagerAssignments(objectId, managerAssignment.managerUserIds);
-    writeActionLog(actorUser, 'update', 'object', objectId, 'Данные объекта обновлены.', {
-      objectId,
-      objectName,
-      managerName: managerAssignment.managerName || null,
-      managerUserId: managerAssignment.managerUserId,
-      managerNames: managerAssignment.managerNames,
-      managerUserIds: managerAssignment.managerUserIds,
-      isActive,
-    });
-    return {
-      objectId,
-    };
-  });
-}
-
 function deleteObjectEntry(objectId, actorUser) {
   assertAdminAccess(actorUser);
   const current = getObjectCoreStmt.get(objectId);
@@ -4441,93 +4761,26 @@ function deleteObjectEntry(objectId, actorUser) {
   });
 }
 
-function listObjects(includeArchived) {
-  return getObjectsDirectoryStmt.all(includeArchived ? 1 : 0).map((row) => {
-    const managerSnapshot = getObjectManagerSnapshot(row);
+function listStaff(includeArchived) {
+  return getStaffDirectoryStmt.all(includeArchived ? 1 : 0).map((row) => {
+    const directEvaluatorName = row.evaluator_user_id
+      ? normalizeEmployeeShortName(row.evaluator_employee_short_name || row.evaluator_display_name)
+      : '';
+    const objectEvaluatorName = normalizeEmployeeShortName(row.object_manager_name);
     return {
-      objectId: row.id,
-      objectName: row.name,
-      managerName: managerSnapshot.displayManagerName,
-      managerUserId: managerSnapshot.primaryManagerUserId,
-      managerNames: managerSnapshot.managerNames,
-      managerUserIds: managerSnapshot.managerUserIds,
+      employeeId: row.employee_id,
+      fullName: row.full_name,
+      positionTitle: row.position_title,
+      objectId: row.object_id,
+      objectName: row.object_name,
+      evaluatorUserId: row.evaluator_user_id || row.object_manager_user_id || null,
+      evaluatorName: directEvaluatorName || objectEvaluatorName,
+      evaluatorRoleCode: row.evaluator_role_code || '',
+      evaluatorSource: directEvaluatorName ? 'manual' : (objectEvaluatorName ? 'objectManager' : ''),
       isActive: Boolean(row.is_active),
       createdAt: row.created_at,
     };
   });
-}
-
-function listStaff(includeArchived) {
-  return getStaffDirectoryStmt.all(includeArchived ? 1 : 0).map((row) => ({
-    employeeId: row.employee_id,
-    fullName: row.full_name,
-    positionTitle: row.position_title,
-    objectId: row.object_id,
-    objectName: row.object_name,
-    isActive: Boolean(row.is_active),
-    createdAt: row.created_at,
-  }));
-}
-
-function listReferenceData(actorUser) {
-  const objects = getReferenceObjectsStmt.all()
-    .filter((row) => (
-      isAdminUser(actorUser) ||
-      canAccessObjectForScopedUser(actorUser, row.manager_name, row.manager_user_id, row.id)
-    ))
-    .map((row) => ({
-      objectId: row.id,
-      objectName: row.name,
-      managerName: row.manager_name,
-      managerUserId: row.manager_user_id,
-    }));
-
-  const employees = getReferenceEmployeesStmt.all()
-    .filter((row) => {
-      if (isAdminUser(actorUser)) {
-        return true;
-      }
-
-      return (
-        isEmployeeObjectUnassigned(row) ||
-        canAccessObjectForScopedUser(actorUser, row.manager_name, row.manager_user_id, row.current_object_id)
-      );
-    })
-    .map((row) => ({
-      employeeId: row.id,
-      fullName: row.full_name,
-      positionTitle: row.position_title,
-      objectId: row.current_object_id,
-      objectName: row.object_name,
-      managerName: row.manager_name,
-      managerUserId: row.manager_user_id,
-    }));
-
-  const positions = getReferencePositionsStmt.all().map((row) => row.position_title);
-  const periods = getPeriodsStmt.all().map((row) => ({
-    code: row.code,
-    label: row.label,
-    yearNum: row.year_num,
-    monthNum: row.month_num,
-    status: row.status,
-  }));
-  const projectUsers = isAdminUser(actorUser)
-    ? getProjectAccessUsersStmt.all().map((row) => ({
-        userId: row.id,
-        displayName: row.display_name,
-        employeeShortName: normalizeEmployeeShortName(row.employee_short_name || row.display_name),
-        roleCode: normalizeRoleCode(row.role_code, ROLE_CODES.MANAGER),
-        roleLabel: getRoleLabel(row.role_code),
-      }))
-    : [];
-
-  return {
-    objects,
-    employees,
-    positions,
-    periods,
-    projectUsers,
-  };
 }
 
 function validateObjectManager(payload, fallbackManagerName = '') {
@@ -4601,13 +4854,15 @@ function createObjectEntry(payload, actorUser) {
   assertAdminAccess(actorUser);
   const objectName = validateObjectName(payload);
   const managerAssignment = resolveObjectManagerAssignment(payload);
+  const dashboardSortOrder = validateObjectDashboardSortOrder(payload);
 
   return withTransaction(() => {
     assertUniqueObjectName(objectName, null);
     const result = insertObjectStmt.run(
       objectName,
       managerAssignment.managerName || null,
-      managerAssignment.managerUserId
+      managerAssignment.managerUserId,
+      dashboardSortOrder
     );
     const objectId = Number(result.lastInsertRowid);
     writeActionLog(actorUser, 'create', 'object', objectId, 'Объект добавлен в справочник.', {
@@ -4615,6 +4870,7 @@ function createObjectEntry(payload, actorUser) {
       objectName,
       managerName: managerAssignment.managerName || null,
       managerUserId: managerAssignment.managerUserId,
+      dashboardSortOrder,
     });
     return {
       objectId,
@@ -4631,6 +4887,7 @@ function updateObjectEntry(objectId, payload, actorUser) {
 
   const objectName = validateObjectName(payload, current.name);
   const managerAssignment = resolveObjectManagerAssignment(payload, current);
+  const dashboardSortOrder = validateObjectDashboardSortOrder(payload, current.dashboard_sort_order);
   const isActive = typeof payload.isActive === 'boolean' ? payload.isActive : Boolean(current.is_active);
 
   return withTransaction(() => {
@@ -4639,6 +4896,7 @@ function updateObjectEntry(objectId, payload, actorUser) {
       objectName,
       managerAssignment.managerName || null,
       managerAssignment.managerUserId,
+      dashboardSortOrder,
       isActive ? 1 : 0,
       objectId
     );
@@ -4647,6 +4905,7 @@ function updateObjectEntry(objectId, payload, actorUser) {
       objectName,
       managerName: managerAssignment.managerName || null,
       managerUserId: managerAssignment.managerUserId,
+      dashboardSortOrder,
       isActive,
     });
     return {
@@ -4673,6 +4932,7 @@ function listObjects(includeArchived, actorUser = null) {
       objectName: row.name,
       managerName: row.manager_name,
       managerUserId: row.manager_user_id,
+      dashboardSortOrder: Number(row.dashboard_sort_order || 0),
       employeesCount: Number(row.employees_count || 0),
       isActive: Boolean(row.is_active),
       createdAt: row.created_at,
@@ -4687,6 +4947,7 @@ function listReferenceData(actorUser) {
       objectName: row.name,
       managerName: row.manager_name,
       managerUserId: row.manager_user_id,
+      dashboardSortOrder: Number(row.dashboard_sort_order || 0),
     }));
 
   const employees = getReferenceEmployeesStmt.all()
@@ -5491,6 +5752,11 @@ function roundImportNumber(value, precision = 4) {
 }
 
 function getProjectManagerMetricDefaultRawValue(summaryMetric) {
+  if (summaryMetric?.metricKey === 'cashOut') {
+    const scoreRatio = Number(summaryMetric.averageScoreRatio);
+    return roundImportNumber(Number.isFinite(scoreRatio) ? scoreRatio * 100 : 0);
+  }
+
   const actualPercent = Number(summaryMetric?.actualPercent);
   return roundImportNumber(Number.isFinite(actualPercent) ? actualPercent : 0);
 }
@@ -5847,6 +6113,58 @@ function parseMetricSortOrder(value, fallbackValue) {
   return numericValue;
 }
 
+function parseEffectivePeriod(value) {
+  const periodCode = normalizeText(value);
+  if (!periodCode) {
+    throw new Error('Выберите период, с которого изменение вступает в действие.');
+  }
+
+  const periodRow = getPeriodRow(periodCode);
+  if (!periodRow) {
+    throw new Error('Выберите корректный период начала действия.');
+  }
+
+  return periodRow;
+}
+
+function syncPositionProfileRecordsFromPeriod(positionTitle, effectivePeriodRow, actorUser) {
+  const records = db.prepare(`
+    SELECT
+      r.id,
+      r.period_id,
+      r.is_approved,
+      p.code AS period_code
+    FROM employee_kpi_records r
+    JOIN employees e ON e.id = r.employee_id
+    JOIN kpi_periods p ON p.id = r.period_id
+    WHERE COALESCE(NULLIF(TRIM(r.position_title_snapshot), ''), e.position_title) = ?
+      AND (
+        p.year_num > ?
+        OR (p.year_num = ? AND p.month_num >= ?)
+      )
+    ORDER BY p.year_num, p.month_num, r.id
+  `).all(positionTitle, effectivePeriodRow.year_num, effectivePeriodRow.year_num, effectivePeriodRow.month_num);
+
+  let rebuiltCount = 0;
+  let approvalResetCount = 0;
+  for (const record of records) {
+    rebuildRecordMetricSnapshots(record.id, positionTitle, {
+      periodId: record.period_id,
+      defaultNote: 'Default values after position KPI profile update',
+    });
+    if (Number(record.is_approved) === 1) {
+      resetEmployeeRecordApprovalStmt.run(actorUser.id, record.id);
+      approvalResetCount += 1;
+    }
+    rebuiltCount += 1;
+  }
+
+  return {
+    rebuiltCount,
+    approvalResetCount,
+  };
+}
+
 function validateMetricPayload(payload, currentMetric = null) {
   const groupCode = normalizeIncomingText(payload, 'groupCode', currentMetric?.group_code);
   const groupRow = getMetricGroupByCodeStmt.get(groupCode);
@@ -5962,6 +6280,8 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
         targetValue: row.target_value,
         weightPercent: Number((Number(row.weight) * 100).toFixed(3)),
         sortOrder: row.sort_order,
+        effectivePeriodCode: row.effective_period_code || '',
+        effectivePeriodLabel: row.effective_period_label || 'Все периоды',
       });
     }
   }
@@ -5976,6 +6296,12 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
   return {
     positions,
     selectedPosition,
+    defaultPeriodCode: getDefaultPeriodStmt.get()?.code || '',
+    periods: getPeriodsStmt.all().map((row) => ({
+      code: row.code,
+      label: row.label,
+      status: row.status,
+    })),
     groups: assignmentGroups,
   };
 }
@@ -5983,6 +6309,7 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
 function validatePositionAssignmentPayload(payload, currentAssignment = null) {
   const positionTitle = normalizeIncomingText(payload, 'positionTitle', currentAssignment?.position_title);
   assertKnownPosition(positionTitle);
+  const effectivePeriod = parseEffectivePeriod(payload?.effectivePeriodCode ?? currentAssignment?.effective_period_code);
 
   const metricId = parseMetricIdentifier(payload?.metricId ?? currentAssignment?.metric_id);
   const metricRow = getMetricByIdStmt.get(metricId);
@@ -6012,6 +6339,7 @@ function validatePositionAssignmentPayload(payload, currentAssignment = null) {
     weightPercent,
     targetValue,
     sortOrder,
+    effectivePeriod,
   };
 }
 
@@ -6024,22 +6352,53 @@ function createPositionAssignment(payload, actorUser) {
       throw new Error('Этот показатель уже добавлен в карточку выбранной должности.');
     }
 
-    const insertResult = insertPositionAssignmentStmt.run(
+    const storedAssignment = getAnyPositionAssignmentByPositionMetricStmt.get(
       assignmentData.positionTitle,
-      assignmentData.metricId,
+      assignmentData.metricId
+    );
+    let assignmentId = storedAssignment ? Number(storedAssignment.id) : null;
+    if (assignmentId) {
+      updatePositionAssignmentStmt.run(
+        assignmentData.weight,
+        assignmentData.targetValue,
+        assignmentData.sortOrder,
+        assignmentId
+      );
+    } else {
+      const insertResult = insertPositionAssignmentStmt.run(
+        assignmentData.positionTitle,
+        assignmentData.metricId,
+        assignmentData.weight,
+        assignmentData.targetValue,
+        assignmentData.sortOrder
+      );
+      assignmentId = Number(insertResult.lastInsertRowid);
+    }
+    insertPositionAssignmentVersionStmt.run(
+      assignmentId,
+      assignmentData.effectivePeriod.id,
       assignmentData.weight,
       assignmentData.targetValue,
-      assignmentData.sortOrder
+      assignmentData.sortOrder,
+      0,
+      actorUser.id
     );
-    const assignmentId = Number(insertResult.lastInsertRowid);
+    const syncResult = syncPositionProfileRecordsFromPeriod(
+      assignmentData.positionTitle,
+      assignmentData.effectivePeriod,
+      actorUser
+    );
     writeActionLog(actorUser, 'create', 'position_kpi_assignment', assignmentId, 'Показатель добавлен в карточку должности.', {
       assignmentId,
       positionTitle: assignmentData.positionTitle,
       metricId: assignmentData.metricId,
+      effectivePeriodCode: assignmentData.effectivePeriod.code,
+      ...syncResult,
     });
 
     return {
       assignmentId,
+      ...syncResult,
     };
   });
 }
@@ -6079,16 +6438,33 @@ function updatePositionAssignment(assignmentId, payload, actorUser) {
       assignmentData.sortOrder,
       assignmentId
     );
+    insertPositionAssignmentVersionStmt.run(
+      assignmentId,
+      assignmentData.effectivePeriod.id,
+      assignmentData.weight,
+      assignmentData.targetValue,
+      assignmentData.sortOrder,
+      0,
+      actorUser.id
+    );
+    const syncResult = syncPositionProfileRecordsFromPeriod(
+      assignmentData.positionTitle,
+      assignmentData.effectivePeriod,
+      actorUser
+    );
     writeActionLog(actorUser, 'update', 'position_kpi_assignment', assignmentId, 'Карточка KPI по должности обновлена.', {
       assignmentId,
       positionTitle: assignmentData.positionTitle,
       metricId: assignmentData.metricId,
       weightPercent: assignmentData.weightPercent,
       targetValue: assignmentData.targetValue,
+      effectivePeriodCode: assignmentData.effectivePeriod.code,
+      ...syncResult,
     });
 
     return {
       assignmentId,
+      ...syncResult,
     };
   });
 }
@@ -6101,13 +6477,29 @@ function deletePositionAssignment(assignmentId, actorUser) {
   }
 
   return withTransaction(() => {
-    deletePositionAssignmentStmt.run(assignmentId);
+    const effectivePeriod = parseEffectivePeriod(currentAssignment.effective_period_code || getDefaultPeriodStmt.get()?.code);
+    insertPositionAssignmentVersionStmt.run(
+      assignmentId,
+      effectivePeriod.id,
+      Number(currentAssignment.weight || 0),
+      toOptionalNumber(currentAssignment.target_value),
+      Number(currentAssignment.sort_order || 1),
+      1,
+      actorUser.id
+    );
+    const syncResult = syncPositionProfileRecordsFromPeriod(
+      currentAssignment.position_title,
+      effectivePeriod,
+      actorUser
+    );
     writeActionLog(actorUser, 'delete', 'position_kpi_assignment', assignmentId, 'Показатель удален из карточки должности.', {
       assignmentId,
       positionTitle: currentAssignment.position_title,
       metricId: currentAssignment.metric_id,
+      effectivePeriodCode: effectivePeriod.code,
+      ...syncResult,
     });
-    return { assignmentId };
+    return { assignmentId, ...syncResult };
   });
 }
 
@@ -6545,6 +6937,7 @@ function handleDashboard(res, urlObj, actorUser) {
       objectName: row.object_name,
       managerName: row.manager_name,
       managerUserId: row.manager_user_id,
+      dashboardSortOrder: Number(row.dashboard_sort_order || 0),
       employeesCount: row.employees_count,
       approvedCount: row.approved_count,
       avgTotalPercent: row.avg_total_percent,
@@ -6960,7 +7353,7 @@ function serveStatic(res, pathname, options = {}) {
     'Content-Type': contentType,
   };
 
-  if (options.noStore || extension === '.html') {
+  if (options.noStore || ['.html', '.js', '.css'].includes(extension)) {
     headers['Cache-Control'] = 'no-store, max-age=0';
     headers.Pragma = 'no-cache';
     headers.Expires = '0';

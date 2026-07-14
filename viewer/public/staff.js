@@ -81,6 +81,38 @@ function buildPeriodOptions(periods, selectedValue = '', placeholder = 'Выбе
   return options.join('');
 }
 
+function buildEvaluatorOptions(selectedUserId = '') {
+  const options = ['<option value="">Не назначен</option>'];
+  const selectedValue = String(selectedUserId || '');
+  const users = Array.isArray(state.references.projectUsers) ? state.references.projectUsers : [];
+
+  for (const user of users) {
+    const userId = String(user.userId || '');
+    if (!userId) {
+      continue;
+    }
+
+    const label = user.employeeShortName || user.displayName || user.login || `Пользователь ${userId}`;
+    const roleLabel = user.roleLabel ? ` · ${user.roleLabel}` : '';
+    options.push(
+      `<option value="${escapeHtml(userId)}" ${userId === selectedValue ? 'selected' : ''}>${escapeHtml(label + roleLabel)}</option>`
+    );
+  }
+
+  return options.join('');
+}
+
+function formatEvaluatorLabel(employee) {
+  const evaluatorName = String(employee.evaluatorName || '').trim();
+  if (!evaluatorName) {
+    return 'Не назначен';
+  }
+
+  return employee.evaluatorSource === 'manual'
+    ? `${evaluatorName} · исключение`
+    : evaluatorName;
+}
+
 async function requestJson(url) {
   const response = await fetch(url, {
     headers: { Accept: 'application/json' },
@@ -285,7 +317,7 @@ function renderTable() {
   if (!rows.length) {
     elements.tableBody.innerHTML = `
       <tr>
-        <td colspan="4">
+        <td colspan="5">
           <div class="empty-state">Сотрудники не найдены.</div>
         </td>
       </tr>
@@ -310,6 +342,9 @@ function renderTable() {
           >
             ${buildSelectOptions(positionValues, employee.positionTitle, 'Выберите должность')}
           </select>
+        </td>
+        <td>
+          <span class="muted-text">${escapeHtml(formatEvaluatorLabel(employee))}</span>
         </td>
         <td>
           <span class="status-pill ${rowStatusClass(employee.isActive)}">${rowStatusLabel(employee.isActive)}</span>

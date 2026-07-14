@@ -9,7 +9,9 @@ DROP TABLE IF EXISTS app_action_logs;
 DROP TABLE IF EXISTS project_manager_export_object_values;
 DROP TABLE IF EXISTS employee_kpi_metric_values;
 DROP TABLE IF EXISTS employee_kpi_records;
+DROP TABLE IF EXISTS employee_evaluator_assignments;
 DROP TABLE IF EXISTS import_batches;
+DROP TABLE IF EXISTS position_kpi_assignment_versions;
 DROP TABLE IF EXISTS position_kpi_metric_assignments;
 DROP TABLE IF EXISTS kpi_metrics;
 DROP TABLE IF EXISTS kpi_metric_groups;
@@ -58,6 +60,7 @@ CREATE TABLE objects (
   name TEXT NOT NULL UNIQUE,
   manager_name TEXT,
   manager_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL,
+  dashboard_sort_order INTEGER NOT NULL DEFAULT 0 CHECK (dashboard_sort_order >= 0),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
@@ -70,6 +73,17 @@ CREATE TABLE employees (
   current_object_id INTEGER REFERENCES objects(id) ON DELETE SET NULL,
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+
+CREATE TABLE employee_evaluator_assignments (
+  id INTEGER PRIMARY KEY,
+  employee_id INTEGER NOT NULL UNIQUE REFERENCES employees(id) ON DELETE CASCADE,
+  evaluator_user_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL,
+  updated_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL
 ) STRICT;
 
 CREATE TABLE kpi_periods (
@@ -114,6 +128,18 @@ CREATE TABLE position_kpi_metric_assignments (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (position_title, metric_id)
+) STRICT;
+
+CREATE TABLE position_kpi_assignment_versions (
+  id INTEGER PRIMARY KEY,
+  assignment_id INTEGER NOT NULL REFERENCES position_kpi_metric_assignments(id) ON DELETE CASCADE,
+  effective_period_id INTEGER REFERENCES kpi_periods(id) ON DELETE SET NULL,
+  weight REAL NOT NULL CHECK (weight >= 0 AND weight <= 1),
+  target_value REAL,
+  sort_order INTEGER NOT NULL,
+  is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_by_user_id INTEGER REFERENCES auth_users(id) ON DELETE SET NULL
 ) STRICT;
 
 CREATE TABLE import_batches (
@@ -195,6 +221,8 @@ CREATE TABLE employee_kpi_metric_values (
 CREATE INDEX idx_employees_full_name ON employees(full_name);
 CREATE UNIQUE INDEX idx_employees_full_name_unique ON employees(full_name);
 CREATE INDEX idx_employees_object ON employees(current_object_id);
+CREATE INDEX idx_employee_evaluator_assignments_employee ON employee_evaluator_assignments(employee_id);
+CREATE INDEX idx_employee_evaluator_assignments_evaluator ON employee_evaluator_assignments(evaluator_user_id);
 CREATE INDEX idx_auth_users_active ON auth_users(is_active);
 CREATE INDEX idx_auth_users_role ON auth_users(role_code);
 CREATE INDEX idx_auth_users_employee_short_name ON auth_users(employee_short_name);
@@ -213,6 +241,8 @@ CREATE INDEX idx_project_manager_export_period ON project_manager_export_object_
 CREATE INDEX idx_project_manager_export_employee ON project_manager_export_object_values(employee_id);
 CREATE INDEX idx_position_assignments_position ON position_kpi_metric_assignments(position_title);
 CREATE INDEX idx_position_assignments_metric ON position_kpi_metric_assignments(metric_id);
+CREATE INDEX idx_position_assignment_versions_assignment ON position_kpi_assignment_versions(assignment_id);
+CREATE INDEX idx_position_assignment_versions_period ON position_kpi_assignment_versions(effective_period_id);
 
 CREATE VIEW v_kpi_metric_calculations AS
 WITH scoped_metrics AS (
@@ -284,6 +314,20 @@ FROM (
   SELECT
     sm.*,
     CASE
+      WHEN sm.input_type IN ('pct', 'disc')
+        AND (sm.norm_text LIKE char(8805) || '%' OR sm.norm_text LIKE '>=%')
+        AND COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value) > 0 THEN
+        MIN(
+          (1.0 * MAX(sm.raw_value, 0)) / COALESCE(NULLIF(sm.target_value, 0), sm.norm_target_value),
+          1
+        ) * sm.weight * sm.group_max_percent
+      WHEN sm.object_name IN ('Расчетно-финансовая группа', 'РФГ — Расчётно-финансовая группа')
+        AND sm.metric_name IN (
+          'Своевременный сбор и ввод документов',
+          'Точность ввода финансовых документов',
+          'Исполнение сроков согласования договоров'
+        ) THEN
+        MIN(MAX(sm.raw_value, 0) / 90.0, 1) * sm.weight * sm.group_max_percent
       WHEN sm.metric_name = 'Исполнение Плана расходования ДС' THEN
         (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
       WHEN sm.target_value IS NOT NULL AND sm.target_value > 0 AND sm.norm_text LIKE '≤%' THEN
@@ -308,7 +352,16 @@ FROM (
         (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
       ELSE 0
     END AS calculated_percent
-  FROM scoped_metrics sm
+  FROM (
+    SELECT
+      scoped_metrics.*,
+      CASE
+        WHEN norm_text LIKE char(8805) || '%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 2)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+        WHEN norm_text LIKE '>=%' THEN CAST(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(SUBSTR(norm_text, 3)), '%', ''), ' ', ''), ',', '.'), char(160), '') AS REAL)
+        ELSE NULL
+      END AS norm_target_value
+    FROM scoped_metrics
+  ) sm
 ) AS x;
 
 CREATE VIEW v_employee_kpi_totals AS

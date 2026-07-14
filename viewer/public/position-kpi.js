@@ -1,5 +1,7 @@
 const state = {
   positions: [],
+  periods: [],
+  defaultPeriodCode: '',
   selectedPosition: '',
   selectedGroupCode: '',
   groups: [],
@@ -14,6 +16,7 @@ const elements = {
   createUnit: document.getElementById('position-kpi-unit'),
   createTarget: document.getElementById('position-kpi-target'),
   createWeight: document.getElementById('position-kpi-weight'),
+  createEffectivePeriod: document.getElementById('position-kpi-effective-period'),
   createSort: document.getElementById('position-kpi-sort'),
   createStatus: document.getElementById('position-kpi-create-status'),
   groups: document.getElementById('position-kpi-groups'),
@@ -135,6 +138,51 @@ function renderGroupOptions() {
     .join('');
 }
 
+function renderPeriodOptions() {
+  if (!state.periods.length) {
+    elements.createEffectivePeriod.innerHTML = '<option value="">Нет периодов</option>';
+    return;
+  }
+
+  elements.createEffectivePeriod.innerHTML = state.periods
+    .map((period, index) => `
+      <option value="${escapeHtml(period.code)}" ${period.code === getDefaultEffectivePeriodCode(index) ? 'selected' : ''}>
+        ${escapeHtml(period.label)}
+      </option>
+    `)
+    .join('');
+}
+
+function getDefaultEffectivePeriodCode(index = 0) {
+  if (state.defaultPeriodCode && state.periods.some((period) => period.code === state.defaultPeriodCode)) {
+    return state.defaultPeriodCode;
+  }
+  const openPeriod = state.periods.find((period) => period.status === 'open');
+  return openPeriod?.code || state.periods[index]?.code || '';
+}
+
+function renderPeriodSelect(currentCode, assignmentId) {
+  if (!state.periods.length) {
+    return '<select class="control metric-row-control" disabled><option>Нет периодов</option></select>';
+  }
+
+  return `
+    <select
+      class="control metric-row-control"
+      data-field="effectivePeriodCode"
+      data-assignment-id="${assignmentId}"
+    >
+      ${state.periods
+        .map((period, index) => `
+          <option value="${escapeHtml(period.code)}" ${(currentCode ? period.code === currentCode : period.code === getDefaultEffectivePeriodCode(index)) ? 'selected' : ''}>
+            ${escapeHtml(period.label)}
+          </option>
+        `)
+        .join('')}
+    </select>
+  `;
+}
+
 function getSelectedGroup() {
   return state.groups.find((group) => group.groupCode === state.selectedGroupCode) || null;
 }
@@ -228,6 +276,7 @@ function renderGroups() {
                       <th>Ед. изм.</th>
                       <th>Норма</th>
                       <th>Вес, %</th>
+                      <th>С периода</th>
                       <th>Порядок</th>
                       <th>Действия</th>
                     </tr>
@@ -267,6 +316,9 @@ function renderGroups() {
                                 >
                               </td>
                               <td>
+                                ${renderPeriodSelect(assignment.effectivePeriodCode, assignment.assignmentId)}
+                              </td>
+                              <td>
                                 <input
                                   class="control metric-row-control"
                                   type="number"
@@ -289,7 +341,7 @@ function renderGroups() {
                           .join('')
                       : `
                         <tr>
-                          <td colspan="6">
+                          <td colspan="7">
                             <div class="empty-state">Для этой должности в блоке пока нет показателей.</div>
                           </td>
                         </tr>
@@ -338,11 +390,14 @@ function setAssignmentMessage(assignmentId, message, kind = '') {
 async function loadPositionKpi(positionTitle = '') {
   const payload = await requestJson(`/api/position-kpi?position=${encodeURIComponent(positionTitle)}`);
   state.positions = payload.positions;
+  state.periods = payload.periods || [];
+  state.defaultPeriodCode = payload.defaultPeriodCode || '';
   state.selectedPosition = payload.selectedPosition;
   state.groups = payload.groups;
 
   renderPositionOptions();
   renderGroupOptions();
+  renderPeriodOptions();
   syncCreateMetricFields();
   renderGroups();
 
@@ -411,11 +466,13 @@ function attachEvents() {
         metricId: elements.createMetric.value,
         targetValue: elements.createTarget.value,
         weightPercent: elements.createWeight.value,
+        effectivePeriodCode: elements.createEffectivePeriod.value,
         sortOrder: elements.createSort.value,
       });
 
       elements.createForm.reset();
       elements.createWeight.value = '10';
+      renderPeriodOptions();
       elements.createStatus.textContent = 'Показатель добавлен в карточку должности.';
       elements.createStatus.className = 'form-status is-success';
       await loadPositionKpi(state.selectedPosition);

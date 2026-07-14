@@ -49,6 +49,7 @@
               <tr>
                 <th>Объект</th>
                 <th>Руководитель</th>
+                <th>Порядок</th>
                 <th>Статус</th>
                 <th>Действия</th>
               </tr>
@@ -79,6 +80,10 @@
           <label class="form-field">
             <span class="form-label">Руководитель</span>
             <select id="object-create-manager" class="control control-select"></select>
+          </label>
+          <label class="form-field">
+            <span class="form-label">Порядок на сводке</span>
+            <input id="object-create-sort-order" class="control" type="number" min="0" max="9999" step="1" placeholder="0">
           </label>
         </div>
         <div class="form-actions">

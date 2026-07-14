@@ -20,6 +20,18 @@ const PROJECT_MANAGER_IMPORT_METRICS = [
 const PROJECT_MANAGER_IMPORT_METRIC_NAMES = new Set(
   PROJECT_MANAGER_IMPORT_METRICS.map((metric) => metric.name)
 );
+const PURCHASER_POSITION_TITLE = 'Закупщик';
+const PROCUREMENT_PLAN_METRIC_NAME = 'Исполнение Плана закупок';
+const DEFAULT_PERCENT_METRIC_MAX_VALUE = 100;
+const RFG_OBJECT_NAMES = new Set([
+  'Расчетно-финансовая группа',
+  'РФГ — Расчётно-финансовая группа',
+]);
+const RFG_FINANCIAL_METRIC_NAMES = new Set([
+  'Своевременный сбор и ввод документов',
+  'Точность ввода финансовых документов',
+  'Исполнение сроков согласования договоров',
+]);
 
 const state = {
   dashboard: null,
@@ -1502,7 +1514,7 @@ function filteredEmployees() {
   return state.dashboard.employees.filter((employee) => {
     const matchesSearch =
       !query ||
-      `${employee.fullName} ${employee.objectName} ${employee.positionTitle}`.toLowerCase().includes(query);
+      String(employee.fullName || '').toLowerCase().includes(query);
     const matchesStatus = !state.status || employee.status === state.status;
     const matchesObject = !state.objectId || String(employee.objectId) === state.objectId;
     return matchesSearch && matchesStatus && matchesObject;
@@ -1605,6 +1617,23 @@ function normalizeNumericInput(value) {
   return String(value ?? '').trim().replace(',', '.');
 }
 
+function isPurchaserProcurementPlanMetric(metric) {
+  return String(metric?.positionTitle || '').trim() === PURCHASER_POSITION_TITLE
+    && String(metric?.name || '').trim() === PROCUREMENT_PLAN_METRIC_NAME;
+}
+
+function isRfgFinancialMetric(metric) {
+  return RFG_OBJECT_NAMES.has(String(metric?.objectName || '').trim())
+    && RFG_FINANCIAL_METRIC_NAMES.has(String(metric?.name || '').trim());
+}
+
+function isAtLeastPercentMetric(metric) {
+  const normText = String(metric?.normText || '').trim();
+  return metric?.inputType !== 'score'
+    && !normText.toLowerCase().includes('дн')
+    && (normText.startsWith('≥') || normText.startsWith('>='));
+}
+
 function getMetricValueInputConfig(metric) {
   if (metric.inputType === 'score') {
     return {
@@ -1616,7 +1645,11 @@ function getMetricValueInputConfig(metric) {
 
   return {
     min: Number(metric.minValue ?? 0),
-    max: Number(metric.maxValue ?? 100),
+    max: isAtLeastPercentMetric(metric) || isRfgFinancialMetric(metric)
+      ? null
+      : (isPurchaserProcurementPlanMetric(metric)
+      ? Math.max(Number(metric.maxValue ?? DEFAULT_PERCENT_METRIC_MAX_VALUE), DEFAULT_PERCENT_METRIC_MAX_VALUE)
+      : Number(metric.maxValue ?? DEFAULT_PERCENT_METRIC_MAX_VALUE)),
     step: String(metric.normText || '').toLowerCase().includes('дн') ? '0.1' : '1',
   };
 }
@@ -1644,12 +1677,15 @@ function renderMetricValueInput(metric, isEditable) {
   const displayValue = isPercentMetric
     ? formatPercentInputNumber(metric.rawValue)
     : formatInputNumber(metric.rawValue);
+  const maxAttribute = config.max === null || config.max === undefined
+    ? ''
+    : `max="${formatInputNumber(config.max)}"`;
   return `
     <input
       class="detail-table-input"
       type="number"
       min="${formatInputNumber(config.min)}"
-      max="${formatInputNumber(config.max)}"
+      ${maxAttribute}
       step="${config.step}"
       value="${displayValue}"
       data-metric-field="raw"
@@ -2623,7 +2659,19 @@ function attachEvents() {
     elements.resetEmployeesButton.addEventListener('click', () => {
       state.selectedEmployeeId = null;
       state.currentDetail = null;
-      renderEmployees();
+      state.search = '';
+      state.status = '';
+      state.objectId = '';
+      if (elements.searchInput) {
+        elements.searchInput.value = '';
+      }
+      if (elements.statusFilter) {
+        elements.statusFilter.value = '';
+      }
+      if (elements.objectFilter) {
+        elements.objectFilter.value = '';
+      }
+      renderObjectScopedDashboard();
       syncEmployeeDetailVisibility();
     });
   }
