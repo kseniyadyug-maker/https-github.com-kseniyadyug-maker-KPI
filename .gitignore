@@ -3,9 +3,12 @@ node_modules/
 
 # Local data and generated database
 database/kpi.sqlite
+database/*.sqlite
+database/*.sqlite.*
 server-publish-work/database/kpi.sqlite
 
 # Source Excel files
+inputs/
 inputs/*.xlsx
 server-publish-work/inputs/*.xlsx
 

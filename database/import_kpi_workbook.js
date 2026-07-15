@@ -350,6 +350,11 @@ function recreateViews(db) {
             MIN(MAX(sm.raw_value, 0) / 90.0, 1) * sm.weight * sm.group_max_percent
           WHEN sm.metric_name = 'Исполнение Плана расходования ДС' THEN
             (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
+          WHEN sm.metric_code = 'block_b_8d25efe945f4' THEN
+            CASE
+              WHEN sm.raw_value <= 0 THEN sm.weight * sm.group_max_percent
+              ELSE 0
+            END
           WHEN sm.target_value IS NOT NULL AND sm.target_value > 0 AND sm.norm_text LIKE '≤%' THEN
             CASE
               WHEN sm.raw_value <= 0 THEN 0

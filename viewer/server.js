@@ -364,6 +364,11 @@ FROM (
         MIN(MAX(sm.raw_value, 0) / ${RFG_FINANCIAL_TARGET_PERCENT}, 1) * sm.weight * sm.group_max_percent
       WHEN sm.metric_name = 'Исполнение Плана расходования ДС' THEN
         (MIN(MAX(sm.raw_value, 0), 100) / 100.0) * sm.weight * sm.group_max_percent
+      WHEN sm.metric_code = 'block_b_8d25efe945f4' THEN
+        CASE
+          WHEN sm.raw_value <= 0 THEN sm.weight * sm.group_max_percent
+          ELSE 0
+        END
       WHEN sm.target_value IS NOT NULL AND sm.target_value > 0 AND sm.norm_text LIKE '\u2264%' THEN
         CASE
           WHEN sm.raw_value <= 0 THEN 0
@@ -1480,7 +1485,11 @@ const getObjectsStmt = db.prepare(`
     manager_user.display_name,
     manager_user.employee_short_name
   ORDER BY
-    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    CASE
+      WHEN o.name = 'EWA' THEN 2
+      WHEN o.dashboard_sort_order > 0 THEN 0
+      ELSE 1
+    END,
     o.dashboard_sort_order,
     t.object_name COLLATE NOCASE
 `);
@@ -1902,7 +1911,11 @@ const getReferenceObjectsStmt = db.prepare(`
   LEFT JOIN auth_users manager_user ON manager_user.id = o.manager_user_id
   WHERE o.is_active = 1
   ORDER BY
-    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    CASE
+      WHEN o.name = 'EWA' THEN 2
+      WHEN o.dashboard_sort_order > 0 THEN 0
+      ELSE 1
+    END,
     o.dashboard_sort_order,
     o.name COLLATE NOCASE
 `);
@@ -1927,7 +1940,11 @@ const getObjectsDirectoryStmt = db.prepare(`
   WHERE (? = 1 OR o.is_active = 1)
   ORDER BY
     o.is_active DESC,
-    CASE WHEN o.dashboard_sort_order > 0 THEN 0 ELSE 1 END,
+    CASE
+      WHEN o.name = 'EWA' THEN 2
+      WHEN o.dashboard_sort_order > 0 THEN 0
+      ELSE 1
+    END,
     o.dashboard_sort_order,
     o.name COLLATE NOCASE
 `);
@@ -2082,6 +2099,17 @@ const updateEmployeeRecordScopeStmt = db.prepare(`
     agreed_total_percent = NULL,
     is_approved = 0,
     approved_at = NULL,
+    request_status = 'draft',
+    updated_by_user_id = ?,
+    updated_at = CURRENT_TIMESTAMP
+  WHERE id = ?
+`);
+
+const updateEmployeeRecordPositionForProfileSyncStmt = db.prepare(`
+  UPDATE employee_kpi_records
+  SET
+    position_title_snapshot = ?,
+    agreed_total_percent = NULL,
     request_status = 'draft',
     updated_by_user_id = ?,
     updated_at = CURRENT_TIMESTAMP
@@ -2394,15 +2422,28 @@ const deleteMetricStmt = db.prepare(`
 
 const getKnownPositionStmt = db.prepare(`
   SELECT position_title
-  FROM employees
-  WHERE position_title = ?
+  FROM (
+    SELECT position_title
+    FROM employees
+    WHERE position_title = ?
+    UNION
+    SELECT position_title
+    FROM position_kpi_metric_assignments
+    WHERE position_title = ?
+  )
   LIMIT 1
 `);
 
 const getPositionProfilePositionsStmt = db.prepare(`
   SELECT DISTINCT
     position_title
-  FROM employees
+  FROM (
+    SELECT position_title
+    FROM employees
+    UNION
+    SELECT position_title
+    FROM position_kpi_metric_assignments
+  )
   WHERE position_title <> ''
   ORDER BY position_title COLLATE NOCASE
 `);
@@ -2426,7 +2467,12 @@ const getPositionCatalogMetricsStmt = db.prepare(`
 `);
 
 const getPositionAssignmentsStmt = db.prepare(`
-  WITH scoped_versions AS (
+  WITH target_period AS (
+    SELECT year_num, month_num
+    FROM kpi_periods
+    WHERE id = ?
+  ),
+  scoped_versions AS (
     SELECT
       v.*,
       ROW_NUMBER() OVER (
@@ -2437,6 +2483,11 @@ const getPositionAssignmentsStmt = db.prepare(`
       ) AS version_rank
     FROM position_kpi_assignment_versions v
     LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+    LEFT JOIN target_period tp ON 1 = 1
+    WHERE ? IS NULL
+       OR v.effective_period_id IS NULL
+       OR ep.year_num < tp.year_num
+       OR (ep.year_num = tp.year_num AND ep.month_num <= tp.month_num)
   )
   SELECT
     a.id AS assignment_id,
@@ -2464,36 +2515,22 @@ const getPositionAssignmentsStmt = db.prepare(`
 `);
 
 const getPositionAssignmentByIdStmt = db.prepare(`
-  WITH scoped_versions AS (
-    SELECT
-      v.*,
-      ROW_NUMBER() OVER (
-        PARTITION BY v.assignment_id
-        ORDER BY
-          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
-          v.id DESC
-      ) AS version_rank
-    FROM position_kpi_assignment_versions v
-    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
-  )
   SELECT
     a.id,
     a.position_title,
     a.metric_id,
-    v.weight,
-    v.target_value,
-    v.sort_order,
-    v.effective_period_id,
-    p.code AS effective_period_code,
-    p.label AS effective_period_label,
+    a.weight,
+    a.target_value,
+    a.sort_order,
+    NULL AS effective_period_id,
+    NULL AS effective_period_code,
+    NULL AS effective_period_label,
     g.id AS group_id,
     g.code AS group_code,
     m.name AS metric_name,
     m.input_type,
     m.norm_text
   FROM position_kpi_metric_assignments a
-  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
-  LEFT JOIN kpi_periods p ON p.id = v.effective_period_id
   JOIN kpi_metrics m ON m.id = a.metric_id
   JOIN kpi_metric_groups g ON g.id = m.group_id
   WHERE a.id = ?
@@ -2519,15 +2556,13 @@ const getPositionAssignmentByPositionMetricStmt = db.prepare(`
     AND a.metric_id = ?
 `);
 
-const getAnyPositionAssignmentByPositionMetricStmt = db.prepare(`
-  SELECT id
-  FROM position_kpi_metric_assignments
-  WHERE position_title = ?
-    AND metric_id = ?
-`);
-
-const getMaxPositionAssignmentSortOrderStmt = db.prepare(`
-  WITH scoped_versions AS (
+const getActivePositionAssignmentByPositionMetricForPeriodStmt = db.prepare(`
+  WITH target_period AS (
+    SELECT year_num, month_num
+    FROM kpi_periods
+    WHERE id = ?
+  ),
+  scoped_versions AS (
     SELECT
       v.*,
       ROW_NUMBER() OVER (
@@ -2538,6 +2573,48 @@ const getMaxPositionAssignmentSortOrderStmt = db.prepare(`
       ) AS version_rank
     FROM position_kpi_assignment_versions v
     LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+    LEFT JOIN target_period tp ON 1 = 1
+    WHERE ? IS NULL
+       OR v.effective_period_id IS NULL
+       OR ep.year_num < tp.year_num
+       OR (ep.year_num = tp.year_num AND ep.month_num <= tp.month_num)
+  )
+  SELECT a.id
+  FROM position_kpi_metric_assignments a
+  JOIN scoped_versions v ON v.assignment_id = a.id AND v.version_rank = 1 AND v.is_deleted = 0
+  WHERE a.position_title = ?
+    AND a.metric_id = ?
+`);
+
+const getAnyPositionAssignmentByPositionMetricStmt = db.prepare(`
+  SELECT id
+  FROM position_kpi_metric_assignments
+  WHERE position_title = ?
+    AND metric_id = ?
+`);
+
+const getMaxPositionAssignmentSortOrderForPeriodStmt = db.prepare(`
+  WITH target_period AS (
+    SELECT year_num, month_num
+    FROM kpi_periods
+    WHERE id = ?
+  ),
+  scoped_versions AS (
+    SELECT
+      v.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY v.assignment_id
+        ORDER BY
+          CASE WHEN v.effective_period_id IS NULL THEN 0 ELSE ep.year_num * 12 + ep.month_num END DESC,
+          v.id DESC
+      ) AS version_rank
+    FROM position_kpi_assignment_versions v
+    LEFT JOIN kpi_periods ep ON ep.id = v.effective_period_id
+    LEFT JOIN target_period tp ON 1 = 1
+    WHERE ? IS NULL
+       OR v.effective_period_id IS NULL
+       OR ep.year_num < tp.year_num
+       OR (ep.year_num = tp.year_num AND ep.month_num <= tp.month_num)
   )
   SELECT COALESCE(MAX(v.sort_order), 0) AS max_sort_order
   FROM position_kpi_metric_assignments a
@@ -6086,7 +6163,7 @@ function assertKnownPosition(positionTitle) {
     throw new Error('Должность обязательна.');
   }
 
-  const existing = getKnownPositionStmt.get(positionTitle);
+  const existing = getKnownPositionStmt.get(positionTitle, positionTitle);
   if (!existing) {
     throw new Error('Выберите корректную должность из списка.');
   }
@@ -6128,27 +6205,41 @@ function parseEffectivePeriod(value) {
 }
 
 function syncPositionProfileRecordsFromPeriod(positionTitle, effectivePeriodRow, actorUser) {
+  const normalizedPositionTitle = normalizeText(positionTitle);
   const records = db.prepare(`
     SELECT
       r.id,
       r.period_id,
       r.is_approved,
+      r.position_title_snapshot,
+      e.position_title AS employee_position_title,
       p.code AS period_code
     FROM employee_kpi_records r
     JOIN employees e ON e.id = r.employee_id
     JOIN kpi_periods p ON p.id = r.period_id
-    WHERE COALESCE(NULLIF(TRIM(r.position_title_snapshot), ''), e.position_title) = ?
+    WHERE e.position_title = ?
       AND (
         p.year_num > ?
         OR (p.year_num = ? AND p.month_num >= ?)
       )
     ORDER BY p.year_num, p.month_num, r.id
-  `).all(positionTitle, effectivePeriodRow.year_num, effectivePeriodRow.year_num, effectivePeriodRow.month_num);
+  `).all(
+    normalizedPositionTitle,
+    effectivePeriodRow.year_num,
+    effectivePeriodRow.year_num,
+    effectivePeriodRow.month_num
+  );
 
   let rebuiltCount = 0;
   let approvalResetCount = 0;
+  let positionSnapshotUpdateCount = 0;
   for (const record of records) {
-    rebuildRecordMetricSnapshots(record.id, positionTitle, {
+    const currentSnapshot = normalizeText(record.position_title_snapshot);
+    if (currentSnapshot !== normalizedPositionTitle) {
+      updateEmployeeRecordPositionForProfileSyncStmt.run(normalizedPositionTitle, actorUser.id, record.id);
+      positionSnapshotUpdateCount += 1;
+    }
+    rebuildRecordMetricSnapshots(record.id, normalizedPositionTitle, {
       periodId: record.period_id,
       defaultNote: 'Default values after position KPI profile update',
     });
@@ -6162,6 +6253,7 @@ function syncPositionProfileRecordsFromPeriod(positionTitle, effectivePeriodRow,
   return {
     rebuiltCount,
     approvalResetCount,
+    positionSnapshotUpdateCount,
   };
 }
 
@@ -6221,6 +6313,7 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
   const selectedPosition = positions.includes(normalizeText(requestedPositionTitle))
     ? normalizeText(requestedPositionTitle)
     : positions[0] || '';
+  const defaultPeriod = getDefaultPeriodStmt.get();
 
   const groupTemplates = getMetricGroupsDirectoryStmt.all().map((row) => ({
     groupId: row.id,
@@ -6264,7 +6357,7 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
 
   const assignmentGroupMap = new Map(assignmentGroups.map((group) => [group.groupId, group]));
   if (selectedPosition) {
-    for (const row of getPositionAssignmentsStmt.all(selectedPosition)) {
+    for (const row of getPositionAssignmentsStmt.all(defaultPeriod?.id ?? null, defaultPeriod?.id ?? null, selectedPosition)) {
       const group = assignmentGroupMap.get(row.group_id);
       if (!group) {
         continue;
@@ -6296,7 +6389,7 @@ function listPositionKpiProfiles(requestedPositionTitle = '') {
   return {
     positions,
     selectedPosition,
-    defaultPeriodCode: getDefaultPeriodStmt.get()?.code || '',
+    defaultPeriodCode: defaultPeriod?.code || '',
     periods: getPeriodsStmt.all().map((row) => ({
       code: row.code,
       label: row.label,
@@ -6328,7 +6421,14 @@ function validatePositionAssignmentPayload(payload, currentAssignment = null) {
 
   const defaultSortOrder = currentAssignment
     ? Number(currentAssignment.sort_order)
-    : Number(getMaxPositionAssignmentSortOrderStmt.get(positionTitle, metricRow.group_code)?.max_sort_order || 0) + 1;
+    : Number(
+        getMaxPositionAssignmentSortOrderForPeriodStmt.get(
+          effectivePeriod.id,
+          effectivePeriod.id,
+          positionTitle,
+          metricRow.group_code
+        )?.max_sort_order || 0
+      ) + 1;
   const sortOrder = parseMetricSortOrder(payload?.sortOrder, defaultSortOrder);
 
   return {
@@ -6347,7 +6447,12 @@ function createPositionAssignment(payload, actorUser) {
   assertAdminAccess(actorUser);
   return withTransaction(() => {
     const assignmentData = validatePositionAssignmentPayload(payload);
-    const existing = getPositionAssignmentByPositionMetricStmt.get(assignmentData.positionTitle, assignmentData.metricId);
+    const existing = getActivePositionAssignmentByPositionMetricForPeriodStmt.get(
+      assignmentData.effectivePeriod.id,
+      assignmentData.effectivePeriod.id,
+      assignmentData.positionTitle,
+      assignmentData.metricId
+    );
     if (existing) {
       throw new Error('Этот показатель уже добавлен в карточку выбранной должности.');
     }
@@ -6477,7 +6582,7 @@ function deletePositionAssignment(assignmentId, actorUser) {
   }
 
   return withTransaction(() => {
-    const effectivePeriod = parseEffectivePeriod(currentAssignment.effective_period_code || getDefaultPeriodStmt.get()?.code);
+    const effectivePeriod = parseEffectivePeriod(getDefaultPeriodStmt.get()?.code);
     insertPositionAssignmentVersionStmt.run(
       assignmentId,
       effectivePeriod.id,

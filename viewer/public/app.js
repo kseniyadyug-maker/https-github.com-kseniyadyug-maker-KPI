@@ -32,6 +32,13 @@ const RFG_FINANCIAL_METRIC_NAMES = new Set([
   'Точность ввода финансовых документов',
   'Исполнение сроков согласования договоров',
 ]);
+const SITE_LEAD_PRINT_TITLE = 'KPI мастеров и начальников участков';
+const DASHBOARD_OBJECT_LABELS = new Map([
+  ['Руководители объектов', 'Руководители проектов'],
+  ['Расчетно-финансовая группа', 'ОФГ'],
+  ['РФГ — Расчётно-финансовая группа', 'ОФГ'],
+  ['«ЦПК «Лопатки турбина» ОДК-ПМ»', 'ОДК'],
+]);
 
 const state = {
   dashboard: null,
@@ -61,6 +68,7 @@ const elements = {
   resetObjectsButton: document.getElementById('reset-objects-button'),
   resetEmployeesButton: document.getElementById('reset-employees-button'),
   printReportButton: document.getElementById('print-report-button'),
+  printSiteLeadsButton: document.getElementById('print-site-leads-button'),
   openPeriodCopyButton: document.getElementById('open-kpi-period-copy'),
   periodCopyDialog: document.getElementById('kpi-period-copy-dialog'),
   periodCopyForm: document.getElementById('kpi-period-copy-form'),
@@ -230,6 +238,11 @@ function escapeHtml(text) {
     .replaceAll("'", '&#39;');
 }
 
+function getDashboardObjectLabel(objectName) {
+  const normalizedName = String(objectName || '').trim();
+  return DASHBOARD_OBJECT_LABELS.get(normalizedName) || normalizedName;
+}
+
 async function requestJson(url) {
   const response = await fetch(url, {
     headers: { Accept: 'application/json' },
@@ -309,6 +322,9 @@ function applyRolePermissions() {
   }
   if (elements.printReportButton) {
     elements.printReportButton.hidden = !hasAuthPermission('canPrint');
+  }
+  if (elements.printSiteLeadsButton) {
+    elements.printSiteLeadsButton.hidden = !hasAuthPermission('canPrint');
   }
 }
 
@@ -905,7 +921,25 @@ function getPrintableEmployees() {
   return filteredEmployees();
 }
 
+function isSiteLeadPrintEmployee(employee) {
+  const positionTitle = String(employee?.positionTitle || '').trim().toLowerCase();
+  return (
+    positionTitle.includes('мастер') ||
+    positionTitle.includes('рук. участка') ||
+    positionTitle.includes('руководитель участка') ||
+    positionTitle.includes('начальник участка')
+  );
+}
+
+function getPrintableSiteLeadEmployees() {
+  return filteredEmployees().filter(isSiteLeadPrintEmployee);
+}
+
 function getObjectGroupsForPrint(employees) {
+  return getObjectGroups(employees);
+}
+
+function getObjectGroups(employees) {
   const groups = [];
   const groupMap = new Map();
 
@@ -1302,7 +1336,7 @@ function buildEmployeePagesHtml(details) {
     .join('');
 }
 
-function buildPrintReportHtml(employees, details) {
+function buildPrintReportHtml(employees, details, options = {}) {
   const periodLabel = getSelectedPeriodLabel();
   const printedAt = formatPrintDate();
   const objectGroups = getObjectGroupsForPrint(employees);
@@ -1312,6 +1346,9 @@ function buildPrintReportHtml(employees, details) {
   const metricsTable = buildMetricsSummaryTableHtml(objectGroups, details);
   const employeePages = buildEmployeePagesHtml(details);
   const stylesheetUrl = `${window.location.origin}/print-report.css`;
+  const reportTitle = options.title || 'Сводная ведомость KPI';
+  const metricsTitle = options.metricsTitle || 'Сводная таблица KPI (все показатели)';
+  const scopeSuffix = options.scopeSuffix ? ` · ${options.scopeSuffix}` : '';
 
   return `
     <!DOCTYPE html>
@@ -1327,8 +1364,8 @@ function buildPrintReportHtml(employees, details) {
         <div class="print-page-line"></div>
         <header class="print-report-header">
           <div>
-            <h1>Сводная ведомость KPI · ${escapeHtml(periodLabel)}</h1>
-            <div class="print-page-meta">${escapeHtml(scopeLabel)} · Дата печати: ${escapeHtml(printedAt)}</div>
+            <h1>${escapeHtml(reportTitle)} · ${escapeHtml(periodLabel)}</h1>
+            <div class="print-page-meta">${escapeHtml(scopeLabel)}${escapeHtml(scopeSuffix)} · Дата печати: ${escapeHtml(printedAt)}</div>
           </div>
           <div class="print-report-header-stats">
             <div>Сотрудников: <strong>${summary.employeesCount}</strong></div>
@@ -1343,8 +1380,8 @@ function buildPrintReportHtml(employees, details) {
         <div class="print-page-line"></div>
         <header class="print-report-header">
           <div>
-            <h1>Сводная таблица KPI (все показатели)</h1>
-            <div class="print-page-meta">${escapeHtml(periodLabel)} В· ${escapeHtml(scopeLabel)}</div>
+            <h1>${escapeHtml(metricsTitle)}</h1>
+            <div class="print-page-meta">${escapeHtml(periodLabel)} · ${escapeHtml(scopeLabel)}${escapeHtml(scopeSuffix)}</div>
           </div>
           <div class="print-report-header-stats">
             <div>Дата печати: ${escapeHtml(printedAt)}</div>
@@ -1365,25 +1402,26 @@ function buildPrintReportHtml(employees, details) {
   `;
 }
 
-async function printCurrentKpiReport() {
+async function printKpiReport(employees, options = {}) {
   if (!state.dashboard) {
     return;
   }
 
-  const employees = getPrintableEmployees();
   if (!employees.length) {
-    window.alert('Нет данных для печати по текущему фильтру.');
+    window.alert(options.emptyMessage || 'Нет данных для печати по текущему фильтру.');
     return;
   }
 
   try {
-    if (elements.printReportButton) {
-      elements.printReportButton.disabled = true;
-      elements.printReportButton.textContent = 'Подготовка...';
+    const button = options.button || elements.printReportButton;
+    const defaultText = options.buttonText || 'Печать';
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Подготовка...';
     }
 
     const details = await loadPrintableDetails(employees);
-    const reportHtml = buildPrintReportHtml(employees, details);
+    const reportHtml = buildPrintReportHtml(employees, details, options);
     const printWindow = window.open('', '_blank');
 
     if (!printWindow) {
@@ -1396,11 +1434,31 @@ async function printCurrentKpiReport() {
   } catch (error) {
     window.alert(error.message);
   } finally {
-    if (elements.printReportButton) {
-      elements.printReportButton.disabled = false;
-      elements.printReportButton.textContent = 'Печать';
+    const button = options.button || elements.printReportButton;
+    const defaultText = options.buttonText || 'Печать';
+    if (button) {
+      button.disabled = false;
+      button.textContent = defaultText;
     }
   }
+}
+
+async function printCurrentKpiReport() {
+  return printKpiReport(getPrintableEmployees(), {
+    button: elements.printReportButton,
+    buttonText: 'Печать',
+  });
+}
+
+async function printSiteLeadKpiReport() {
+  return printKpiReport(getPrintableSiteLeadEmployees(), {
+    button: elements.printSiteLeadsButton,
+    buttonText: 'Печать мастера / участки',
+    title: SITE_LEAD_PRINT_TITLE,
+    metricsTitle: 'Сводная таблица KPI: мастера и начальники участков',
+    scopeSuffix: 'Мастера и начальники участков',
+    emptyMessage: 'Нет мастеров или начальников участков для печати по текущему фильтру.',
+  });
 }
 
 function syncObjectFilter(objects) {
@@ -1477,7 +1535,8 @@ function renderObjects(objects) {
         type="button"
         data-object-id="${item.objectId}"
       >
-        <h3>${escapeHtml(item.objectName)}</h3>
+        <h3>${escapeHtml(getDashboardObjectLabel(item.objectName))}</h3>
+        <p>Сотрудников: <strong>${Number(item.employeesCount || 0)}</strong></p>
       </button>
     `)
     .join('');
@@ -1499,7 +1558,7 @@ function renderObjectFilter(objects) {
   const options = ['<option value="">Все объекты</option>'];
   for (const item of objects) {
     options.push(
-      `<option value="${item.objectId}" ${String(item.objectId) === state.objectId ? 'selected' : ''}>${escapeHtml(item.objectName)}</option>`
+      `<option value="${item.objectId}" ${String(item.objectId) === state.objectId ? 'selected' : ''}>${escapeHtml(getDashboardObjectLabel(item.objectName))}</option>`
     );
   }
   elements.objectFilter.innerHTML = options.join('');
@@ -1535,31 +1594,50 @@ function renderEmployees() {
     return;
   }
 
-  elements.employeesBody.innerHTML = employees
-    .map((employee) => `
-      <tr class="employee-row ${employee.employeeId === state.selectedEmployeeId ? 'is-active' : ''}" data-employee-id="${employee.employeeId}">
-        <td>
-          <div class="employee-name">${escapeHtml(employee.fullName)}</div>
-          <div class="employee-pos">${escapeHtml(employee.positionTitle)}</div>
-        </td>
-        <td>
-          <div>${escapeHtml(employee.objectName)}</div>
-          <div class="employee-pos">${escapeHtml(employee.managerName || 'без руководителя')}</div>
-        </td>
-        <td><span class="metric-pill">${formatPercent(employee.blockAPercent)}</span></td>
-        <td><span class="metric-pill">${formatPercent(employee.blockBPercent)}</span></td>
-        <td>
-          <div class="employee-name">${formatPercent(employee.finalTotalPercent)}</div>
-          <div class="employee-pos">${formatCurrency(employee.bonusRub)}</div>
-        </td>
-        <td><span class="status-pill ${statusClass(employee.status)}">${escapeHtml(employee.status)}</span></td>
-        <td>
-          <span class="approval-pill ${employee.isApproved ? 'is-approved' : ''}">
-            ${employee.isApproved ? 'Согласовано' : 'Черновик'}
-          </span>
-        </td>
-      </tr>
-    `)
+  elements.employeesBody.innerHTML = getObjectGroups(employees)
+    .map((group) => {
+      const summary = summarizeEmployees(group.employees);
+      const groupRow = `
+        <tr class="employee-object-group-row">
+          <td colspan="7">
+            <div class="employee-object-group">
+              <div>
+                <div class="employee-object-group-title">${escapeHtml(group.objectName || 'Без объекта')}</div>
+                <div class="employee-object-group-meta">${group.employees.length} сотр. · Средний KPI ${formatPercent(summary.avgTotalPercent)}</div>
+              </div>
+              <div class="employee-object-group-total">${formatCurrency(summary.totalBonusRub)}</div>
+            </div>
+          </td>
+        </tr>
+      `;
+      const employeeRows = group.employees
+        .map((employee) => `
+          <tr class="employee-row ${employee.employeeId === state.selectedEmployeeId ? 'is-active' : ''}" data-employee-id="${employee.employeeId}">
+            <td>
+              <div class="employee-name">${escapeHtml(employee.fullName)}</div>
+              <div class="employee-pos">${escapeHtml(employee.positionTitle)}</div>
+            </td>
+            <td>
+              <div>${escapeHtml(employee.objectName)}</div>
+              <div class="employee-pos">${escapeHtml(employee.managerName || 'без руководителя')}</div>
+            </td>
+            <td><span class="metric-pill">${formatPercent(employee.blockAPercent)}</span></td>
+            <td><span class="metric-pill">${formatPercent(employee.blockBPercent)}</span></td>
+            <td>
+              <div class="employee-name">${formatPercent(employee.finalTotalPercent)}</div>
+              <div class="employee-pos">${formatCurrency(employee.bonusRub)}</div>
+            </td>
+            <td><span class="status-pill ${statusClass(employee.status)}">${escapeHtml(employee.status)}</span></td>
+            <td>
+              <span class="approval-pill ${employee.isApproved ? 'is-approved' : ''}">
+                ${employee.isApproved ? 'Согласовано' : 'Черновик'}
+              </span>
+            </td>
+          </tr>
+        `)
+        .join('');
+      return groupRow + employeeRows;
+    })
     .join('');
 
   elements.employeesBody.querySelectorAll('[data-employee-id]').forEach((row) => {
@@ -2608,6 +2686,12 @@ function attachEvents() {
   if (elements.printReportButton) {
     elements.printReportButton.addEventListener('click', () => {
       printCurrentKpiReport().catch(showLoadError);
+    });
+  }
+
+  if (elements.printSiteLeadsButton) {
+    elements.printSiteLeadsButton.addEventListener('click', () => {
+      printSiteLeadKpiReport().catch(showLoadError);
     });
   }
 

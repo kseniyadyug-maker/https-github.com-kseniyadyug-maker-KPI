@@ -586,6 +586,42 @@ body.auth-body {
   background: rgba(45, 106, 79, 0.1);
 }
 
+.employees-table tbody tr.employee-object-group-row:hover {
+  background: transparent;
+}
+
+.employee-object-group-row td {
+  padding: 18px 14px 10px;
+  border-bottom: none;
+}
+
+.employee-object-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: rgba(45, 106, 79, 0.08);
+}
+
+.employee-object-group-title {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.employee-object-group-meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.employee-object-group-total {
+  flex: 0 0 auto;
+  font-weight: 800;
+}
+
 .employee-row {
   cursor: pointer;
 }
