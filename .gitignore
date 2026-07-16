@@ -16,6 +16,7 @@ server-publish-work/inputs/*.xlsx
 server-publish-work/
 deploy-askpass.cmd
 project-access.txt
+project-access*.txt
 
 # Logs and temp files
 *.log

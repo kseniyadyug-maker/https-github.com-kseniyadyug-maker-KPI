@@ -1242,94 +1242,94 @@ function buildEmployeePagesHtml(details) {
         .join('');
 
       return `
-        <section class="print-page">
-          <div class="print-page-line"></div>
-          <header class="print-employee-header">
-            <div>
-              <h1>${escapeHtml(detail.fullName)}</h1>
-              <div class="print-page-meta">${escapeHtml(detail.positionTitle)} В· ${escapeHtml(detail.object.name)} В· ${escapeHtml(detail.periodLabel)}</div>
-            </div>
-            <div class="print-page-side">
-              <div class="print-page-status">${escapeHtml(formatStatusForPrint(detail.status))}</div>
-              <div class="print-page-meta">Дата печати: ${escapeHtml(formatPrintDate())}</div>
-            </div>
-          </header>
+        <section class="print-page print-employee-card-page">
+          <article class="print-kpi-card">
+            <header class="print-kpi-card-head">
+              <div>
+                <div class="print-card-kicker">Индивидуальная карточка KPI</div>
+                <h1>${escapeHtml(detail.fullName)}</h1>
+                <div class="print-page-meta">${escapeHtml(detail.positionTitle)} · ${escapeHtml(detail.object.name)} · ${escapeHtml(detail.periodLabel)}</div>
+              </div>
+              <div class="print-kpi-card-result">
+                <span>Итого премии</span>
+                <strong>${formatPercent(detail.finalTotalPercent)}</strong>
+                <em>${escapeHtml(formatStatusForPrint(detail.status))}</em>
+              </div>
+            </header>
 
-          <div class="print-detail-grid">
-            <section class="print-detail-card">
-              <h2>Блок A — Индивидуальные показатели (8%)</h2>
-              <table class="print-report-table print-detail-table print-detail-table-a">
-                <colgroup>
-                  <col class="print-col-title-a" />
-                  <col class="print-col-weight-a" />
-                  <col class="print-col-score-a" />
-                  <col class="print-col-calc-a" />
-                  <col class="print-col-agreed-a" />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>Критерий</th>
-                    <th>Вес</th>
-                    <th>Оценка</th>
-                    <th>Расч.%</th>
-                    <th>Согл.%</th>
-                  </tr>
-                </thead>
-                <tbody>${blockARows}</tbody>
-              </table>
-              <div class="print-detail-total">Итого Блок A: <strong>${formatPercent(detail.blockAPercent)}</strong></div>
-            </section>
-
-            <section class="print-detail-card">
-              <h2>Блок Б — Ключевые показатели KPI (32%)</h2>
-              <table class="print-report-table print-detail-table print-detail-table-b">
-                <colgroup>
-                  <col class="print-col-title-b" />
-                  <col class="print-col-weight-b" />
-                  <col class="print-col-norm-b" />
-                  <col class="print-col-fact-b" />
-                  <col class="print-col-calc-b" />
-                  <col class="print-col-agreed-b" />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>Показатель</th>
-                    <th>Вес</th>
-                    <th>Норма</th>
-                    <th>Факт</th>
-                    <th>Расч.%</th>
-                    <th>Согл.%</th>
-                  </tr>
-                </thead>
-                <tbody>${blockBRows}</tbody>
-              </table>
-              <div class="print-detail-total">Итого Блок Б: <strong>${formatPercent(detail.blockBPercent)}</strong></div>
-            </section>
-          </div>
-
-          <section class="print-premium-card">
-            <h2>Итоговый расчёт премии</h2>
-            <div class="print-premium-grid">
-              <div class="print-premium-item">
+            <div class="print-card-summary-row">
+              <div>
                 <span>Блок A</span>
                 <strong>${formatPercent(detail.blockAPercent)}</strong>
               </div>
-              <div class="print-premium-item">
+              <div>
                 <span>Блок Б</span>
                 <strong>${formatPercent(detail.blockBPercent)}</strong>
               </div>
-              <div class="print-premium-item is-total">
-                <span>Итого премии</span>
-                <strong>${formatPercent(detail.finalTotalPercent)}</strong>
+              <div>
+                <span>Дата печати</span>
+                <strong>${escapeHtml(formatPrintDate())}</strong>
               </div>
             </div>
-          </section>
 
-          <section class="print-signatures">
-            <div class="print-sign-line">Руководитель (подпись / дата)</div>
-            <div class="print-sign-line">Ознакомлен(а): ${escapeHtml(detail.fullName)} (подпись / дата)</div>
-            <div class="print-sign-line">Комментарий</div>
-          </section>
+            <div class="print-detail-grid">
+              <section class="print-detail-card">
+                <h2>Блок A — Индивидуальные показатели (8%)</h2>
+                <table class="print-report-table print-detail-table print-detail-table-a">
+                  <colgroup>
+                    <col class="print-col-title-a" />
+                    <col class="print-col-weight-a" />
+                    <col class="print-col-score-a" />
+                    <col class="print-col-calc-a" />
+                    <col class="print-col-agreed-a" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Критерий</th>
+                      <th>Вес</th>
+                      <th>Оценка</th>
+                      <th>Расч.%</th>
+                      <th>Согл.%</th>
+                    </tr>
+                  </thead>
+                  <tbody>${blockARows}</tbody>
+                </table>
+                <div class="print-detail-total">Итого Блок A: <strong>${formatPercent(detail.blockAPercent)}</strong></div>
+              </section>
+
+              <section class="print-detail-card">
+                <h2>Блок Б — Ключевые показатели KPI (32%)</h2>
+                <table class="print-report-table print-detail-table print-detail-table-b">
+                  <colgroup>
+                    <col class="print-col-title-b" />
+                    <col class="print-col-weight-b" />
+                    <col class="print-col-norm-b" />
+                    <col class="print-col-fact-b" />
+                    <col class="print-col-calc-b" />
+                    <col class="print-col-agreed-b" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Показатель</th>
+                      <th>Вес</th>
+                      <th>Норма</th>
+                      <th>Факт</th>
+                      <th>Расч.%</th>
+                      <th>Согл.%</th>
+                    </tr>
+                  </thead>
+                  <tbody>${blockBRows}</tbody>
+                </table>
+                <div class="print-detail-total">Итого Блок Б: <strong>${formatPercent(detail.blockBPercent)}</strong></div>
+              </section>
+            </div>
+
+            <section class="print-signatures">
+              <div class="print-sign-line">Руководитель (подпись / дата)</div>
+              <div class="print-sign-line">Ознакомлен(а): ${escapeHtml(detail.fullName)} (подпись / дата)</div>
+              <div class="print-sign-line">Комментарий</div>
+            </section>
+          </article>
         </section>
       `;
     })
@@ -1343,11 +1343,9 @@ function buildPrintReportHtml(employees, details, options = {}) {
   const scopeLabel = getPrintScopeLabel(objectGroups);
   const summary = summarizeEmployees(employees);
   const overviewTable = buildOverviewTableHtml(objectGroups);
-  const metricsTable = buildMetricsSummaryTableHtml(objectGroups, details);
   const employeePages = buildEmployeePagesHtml(details);
   const stylesheetUrl = `${window.location.origin}/print-report.css`;
   const reportTitle = options.title || 'Сводная ведомость KPI';
-  const metricsTitle = options.metricsTitle || 'Сводная таблица KPI (все показатели)';
   const scopeSuffix = options.scopeSuffix ? ` · ${options.scopeSuffix}` : '';
 
   return `
@@ -1360,6 +1358,11 @@ function buildPrintReportHtml(employees, details, options = {}) {
       <link rel="stylesheet" href="${stylesheetUrl}">
     </head>
     <body>
+      <div class="print-toolbar">
+        <strong>KPI · ${escapeHtml(periodLabel)}</strong>
+        <span>${escapeHtml(scopeLabel)}${escapeHtml(scopeSuffix)} · карточки сотрудников печатаются по одной на страницу</span>
+        <button type="button" onclick="window.print()">Печать / PDF</button>
+      </div>
       <section class="print-page">
         <div class="print-page-line"></div>
         <header class="print-report-header">
@@ -1368,26 +1371,17 @@ function buildPrintReportHtml(employees, details, options = {}) {
             <div class="print-page-meta">${escapeHtml(scopeLabel)}${escapeHtml(scopeSuffix)} · Дата печати: ${escapeHtml(printedAt)}</div>
           </div>
           <div class="print-report-header-stats">
-            <div>Сотрудников: <strong>${summary.employeesCount}</strong></div>
-          <div>Выполнено: <strong>${summary.doneCount}</strong> / Частично: <strong>${summary.partialCount}</strong></div>
-          <div>Ср. премия: <strong>${escapeHtml(formatPercent(summary.avgTotalPercent))}</strong></div>
+            <div>Расчет премии, % к окладу</div>
           </div>
         </header>
+        <div class="print-summary-strip">
+          <div class="is-blue"><strong>${summary.employeesCount}</strong><span>Сотрудников</span></div>
+          <div class="is-green"><strong>${summary.doneCount}</strong><span>Выполнено</span></div>
+          <div class="is-amber"><strong>${summary.partialCount}</strong><span>Частично</span></div>
+          <div class="is-fail"><strong>${summary.failedCount}</strong><span>Не выполнено</span></div>
+          <div class="is-blue"><strong>${escapeHtml(formatPercent(summary.avgTotalPercent))}</strong><span>Средняя премия</span></div>
+        </div>
         ${overviewTable}
-      </section>
-
-      <section class="print-page is-wide">
-        <div class="print-page-line"></div>
-        <header class="print-report-header">
-          <div>
-            <h1>${escapeHtml(metricsTitle)}</h1>
-            <div class="print-page-meta">${escapeHtml(periodLabel)} · ${escapeHtml(scopeLabel)}${escapeHtml(scopeSuffix)}</div>
-          </div>
-          <div class="print-report-header-stats">
-            <div>Дата печати: ${escapeHtml(printedAt)}</div>
-          </div>
-        </header>
-        ${metricsTable}
       </section>
 
       ${employeePages}
@@ -1455,7 +1449,6 @@ async function printSiteLeadKpiReport() {
     button: elements.printSiteLeadsButton,
     buttonText: 'Печать мастера / участки',
     title: SITE_LEAD_PRINT_TITLE,
-    metricsTitle: 'Сводная таблица KPI: мастера и начальники участков',
     scopeSuffix: 'Мастера и начальники участков',
     emptyMessage: 'Нет мастеров или начальников участков для печати по текущему фильтру.',
   });

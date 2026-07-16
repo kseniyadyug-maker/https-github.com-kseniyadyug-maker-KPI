@@ -4999,7 +4999,8 @@ function listObjects(includeArchived, actorUser = null) {
       (
         canAccessObjectForScopedUser(actorUser, row.manager_name, row.manager_user_id)
         && (
-          !isProjectScopedUser(actorUser)
+          isBossUser(actorUser)
+          || !isProjectScopedUser(actorUser)
           || Number(row.employees_count || 0) > 0
         )
       )
