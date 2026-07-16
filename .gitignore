@@ -17,6 +17,7 @@ server-publish-work/
 deploy-askpass.cmd
 project-access.txt
 project-access*.txt
+_archive/
 
 # Logs and temp files
 *.log
